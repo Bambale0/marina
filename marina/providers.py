@@ -34,6 +34,9 @@ def remote(app, method, url, data=None, headers=None, timeout=8):
 
 
 def telegram(app, method, data):
+    from .telegram_copy import style_message
+
+    data = style_message(method, data)
     require(app.config["BOT_TOKEN"], "Telegram не настроен", 503)
     markup = data.get("reply_markup")
     if isinstance(markup, dict):
