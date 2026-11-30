@@ -1,4 +1,4 @@
-"""Install only a successful Checks push on develop into the Marina preview."""
+"""Install only a successful Checks push on main into the Marina preview."""
 
 import argparse
 import json
@@ -21,7 +21,7 @@ def ci_succeeded(payload, sha):
     return all(
         (
             latest.get("head_sha") == sha,
-            latest.get("head_branch") == "develop",
+            latest.get("head_branch") == "main",
             latest.get("event") == "push",
             latest.get("path", "").split("@", 1)[0] == ".github/workflows/check.yml",
             latest.get("status") == "completed",
@@ -38,7 +38,7 @@ def git(checkout, *args):
 
 def check_ci(sha):
     query = urllib.parse.urlencode(
-        {"branch": "develop", "event": "push", "head_sha": sha, "per_page": 10}
+        {"branch": "main", "event": "push", "head_sha": sha, "per_page": 10}
     )
     request = urllib.request.Request(
         f"https://api.github.com/repos/{REPOSITORY}/actions/workflows/check.yml/runs?{query}",
@@ -56,7 +56,7 @@ def run_once(checkout, *, plan=False, current_link="/opt/marina/current"):
     checkout = Path(checkout).resolve()
     if not checkout.exists():
         subprocess.run(
-            ["git", "clone", "--single-branch", "--branch", "develop", REMOTE, str(checkout)],
+            ["git", "clone", "--single-branch", "--branch", "main", REMOTE, str(checkout)],
             check=True,
             timeout=120,
         )
@@ -64,8 +64,8 @@ def run_once(checkout, *, plan=False, current_link="/opt/marina/current"):
         raise RuntimeError("Unexpected deployment repository")
     if git(checkout, "status", "--porcelain"):
         raise RuntimeError("Deployment checkout contains local changes")
-    git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/develop:refs/remotes/origin/develop")
-    sha = git(checkout, "rev-parse", "refs/remotes/origin/develop")
+    git(checkout, "fetch", "--no-tags", "origin", "+refs/heads/main:refs/remotes/origin/main")
+    sha = git(checkout, "rev-parse", "refs/remotes/origin/main")
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise RuntimeError("Invalid deployment revision")
     current_link = Path(current_link)
@@ -81,9 +81,9 @@ def run_once(checkout, *, plan=False, current_link="/opt/marina/current"):
         raise RuntimeError("Candidate is not a descendant of the current release")
     if not check_ci(sha):
         return "waiting_for_checks"
-    remote_head = git(checkout, "ls-remote", "origin", "refs/heads/develop").split()[0]
+    remote_head = git(checkout, "ls-remote", "origin", "refs/heads/main").split()[0]
     if remote_head != sha:
-        return "develop_moved"
+        return "main_moved"
     if plan:
         return "ready:" + sha
     git(checkout, "checkout", "--detach", sha)

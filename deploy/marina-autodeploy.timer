@@ -1,5 +1,5 @@
 [Unit]
-Description=Check for a verified Marina develop release
+Description=Check for a verified Marina main release
 
 [Timer]
 OnBootSec=2min

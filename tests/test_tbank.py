@@ -132,6 +132,8 @@ def test_tbank_init_uses_cents_durable_id_and_signature(app):
     assert payload["Amount"] == order["data"]["total"]
     assert payload["OrderId"] == attempt["id"]
     assert payload["NotificationURL"] == "https://marina.example.test/api/webhooks/tbank"
+    assert payload["SuccessURL"] == "https://marina.example.test/bot"
+    assert payload["FailURL"] == "https://marina.example.test/bot"
     token = payload.pop("Token")
     assert token == signature(payload, "fixture-password")
 
@@ -315,10 +317,15 @@ def test_tbank_refund_notification_creates_review_not_automatic_chargeback(app):
 def test_payment_return_links_to_configured_bot(app):
     app.config["BOT_USERNAME"] = "fixture_prod_bot"
     client = app.test_client()
-    response = client.get("/?payment=success")
-    assert response.status_code == 200
-    assert b'href="/bot"' in response.data
-    assert b"abrakadabra25_bot" not in response.data
+    for status in ("success", "failed"):
+        response = client.get("/?payment=" + status)
+        assert response.status_code == 302
+        assert response.headers["Location"] == "https://t.me/fixture_prod_bot"
+        assert response.headers["Cache-Control"] == "no-store"
+    assert client.get("/").status_code == 200
+    assert client.get("/admin?payment=success").status_code == 200
+    assert client.get("/wallet?payment=success").status_code == 200
+    assert b"abrakadabra25_bot" not in client.get("/").data
     response = client.get("/bot")
     assert response.status_code == 302
     assert response.headers["Location"] == "https://t.me/fixture_prod_bot"
