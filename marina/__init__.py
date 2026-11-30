@@ -240,6 +240,8 @@ def create_app(config=None):
     @app.get("/")
     @app.get("/admin")
     def index():
+        if request.path == "/" and request.args.get("payment") in ("success", "failed"):
+            return open_bot()
         return send_from_directory(app.static_folder, "index.html")
 
     @app.get("/bot")

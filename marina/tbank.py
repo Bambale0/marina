@@ -234,8 +234,8 @@ def init_invoice(app, attempt):
         "OrderId": attempt["id"],
         "Description": data["title"][:140],
         "NotificationURL": public + "/api/webhooks/tbank",
-        "SuccessURL": origin + path + "?payment=success",
-        "FailURL": origin + path + "?payment=failed",
+        "SuccessURL": origin + ("/bot" if path == "/" else path + "?payment=success"),
+        "FailURL": origin + ("/bot" if path == "/" else path + "?payment=failed"),
     }
     receipt = _receipt(app, attempt)
     if receipt:

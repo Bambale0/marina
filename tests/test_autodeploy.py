@@ -11,7 +11,7 @@ def run(**values):
     return {
         "id": 2,
         "head_sha": "a" * 40,
-        "head_branch": "develop",
+        "head_branch": "main",
         "event": "push",
         "path": ".github/workflows/check.yml",
         "status": "completed",
@@ -26,12 +26,12 @@ def run(**values):
         {"status": "in_progress", "conclusion": None},
         {"conclusion": "failure"},
         {"head_sha": "b" * 40},
-        {"head_branch": "main"},
+        {"head_branch": "develop"},
         {"event": "pull_request"},
         {"path": ".github/workflows/unrelated.yml"},
     ],
 )
-def test_autodeploy_requires_success_of_exact_develop_push(values):
+def test_autodeploy_requires_success_of_exact_main_push(values):
     assert not ci_succeeded({"workflow_runs": [run(**values)]}, "a" * 40)
 
 
@@ -51,7 +51,7 @@ def test_real_checkout_waits_for_ci_and_rejects_a_rollback(tmp_path, monkeypatch
     def git(*args):
         return subprocess.check_output(["git", *map(str, args)], text=True).strip()
 
-    git("init", "-b", "develop", source)
+    git("init", "-b", "main", source)
     git("-C", source, "config", "user.email", "fixture@example.test")
     git("-C", source, "config", "user.name", "Fixture")
     (source / "copy.txt").write_text("one")
@@ -73,8 +73,8 @@ def test_real_checkout_waits_for_ci_and_rejects_a_rollback(tmp_path, monkeypatch
     assert current.resolve().name == first
     monkeypatch.setattr(autodeploy, "check_ci", lambda sha: True)
     assert autodeploy.run_once(checkout, current_link=current, plan=True) == "ready:" + second
-    # A later operator release cannot be replaced by an older develop head.
-    git("--git-dir", remote, "update-ref", "refs/heads/develop", first)
+    # A later operator release cannot be replaced by an older main head.
+    git("--git-dir", remote, "update-ref", "refs/heads/main", first)
     current.unlink()
     current.symlink_to(releases / second, target_is_directory=True)
     with pytest.raises(RuntimeError, match="not a descendant"):
