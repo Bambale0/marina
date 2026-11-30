@@ -519,3 +519,75 @@ def test_tbank_transport_retries_only_before_sending(app, monkeypatch, fail_afte
             app, "https://securepay.tinkoff.ru", "Init", {"OrderId": "fixture-order"}, 15
         ) == {"Success": True}
     assert calls == ["connect", "connect", "request", "response"]
+
+
+@pytest.mark.parametrize("initial", ["CONFIRMED", "REFUNDED", "PARTIAL_REFUNDED"])
+def test_full_tbank_refund_requires_verified_original_payment(app, initial):
+    from marina.refunds import refund_external
+    from marina.db import update
+
+    settings(app)
+    order, attempt = order_and_attempt(app)
+    with transaction(app.config["DATABASE"]) as db:
+        order = update(db, order, app.clock[0], status="paid")
+        db.execute(
+            "INSERT INTO receipts VALUES(?,?,?,?,?,?,?,?)",
+            (
+                "tbank",
+                "100000123",
+                order["id"],
+                10000,
+                "RUB",
+                app.clock[0],
+                app.clock[0],
+                "confirmed",
+            ),
+        )
+        refund = insert(
+            db,
+            "refund",
+            {
+                "order_id": order["id"],
+                "provider": "tbank",
+                "charge": "100000123",
+                "amount": 10000,
+                "currency": "RUB",
+                "source_status": "confirmed",
+            },
+            app.clock[0],
+            order["owner"],
+            status="queued",
+        )
+    calls = []
+    state = initial
+
+    def fake(method, url, data, headers):
+        nonlocal state
+        op = url.rsplit("/", 1)[-1]
+        calls.append(op)
+        if op == "Cancel":
+            assert data["Amount"] == 10000
+            assert data["ExternalRequestId"] == refund["id"]
+            state = "REFUNDED"
+        return {
+            "Success": True,
+            "ErrorCode": "0",
+            "TerminalKey": "TEST_TERMINAL",
+            "PaymentId": "100000123",
+            "OrderId": attempt["id"],
+            "Amount": 10000 if state == "CONFIRMED" else 0,
+            "Status": state,
+        }
+
+    app.config["HTTP_TRANSPORT"] = fake
+    if initial == "PARTIAL_REFUNDED":
+        from marina import Problem
+
+        with pytest.raises(Problem):
+            refund_external(app, refund)
+        assert calls == ["GetState"]
+    else:
+        assert refund_external(app, refund) is True
+        assert calls == (
+            ["GetState", "Cancel", "GetState"] if initial == "CONFIRMED" else ["GetState"]
+        )
