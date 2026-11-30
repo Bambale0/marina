@@ -17,9 +17,7 @@ def utf16_len(value):
 
 def structured_card(text):
     """Reflow the PDF-derived age cards, never their wording or prices."""
-    if not CARD.match(text) or not (
-        "🔹 ЧАСТЬ " in text or (len(text) > 400 and "▫" in text)
-    ):
+    if not CARD.match(text) or not ("🔹 ЧАСТЬ " in text or (len(text) > 400 and "▫" in text)):
         return text
     if SEPARATOR in text:
         return text
@@ -81,9 +79,7 @@ def bold_entities(text):
                 colon = stripped.index(":")
                 if colon <= 100:
                     spans.append((start, start + colon + 1))
-            elif (
-                i == 0 and "\n" in text and stripped.endswith(":") and len(stripped) <= 120
-            ):
+            elif i == 0 and "\n" in text and stripped.endswith(":") and len(stripped) <= 120:
                 spans.append((start, end))
         offset += len(line) + 1
 
