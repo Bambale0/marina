@@ -1,5 +1,5 @@
 [Unit]
-Description=Deploy Marina develop after successful GitHub Checks
+Description=Deploy Marina main after successful GitHub Checks
 Wants=network-online.target
 After=network-online.target
 
