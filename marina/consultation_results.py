@@ -121,10 +121,11 @@ def published_pdf(db, result):
 def notify_consultation_result(app, owner, id, event):
     if event == "consultation_result.created":
         from .consultation_delivery import send_once
+        from .messenger import admin_routes
         from .providers import telegram
 
-        require(app.config["ADMIN_TELEGRAM_IDS"], "Укажите специалиста для уведомлений")
-        for chat in sorted(app.config["ADMIN_TELEGRAM_IDS"]):
+        require(admin_routes(app), "Укажите специалиста для уведомлений")
+        for chat in admin_routes(app):
             send_once(
                 app,
                 "consultation-result:" + id + ":created:" + str(chat),

@@ -452,6 +452,7 @@ def message_delivery(db, event, now, delivered):
 def notify_review_video(app, owner, object_id):
     """Deliver the private video to configured specialists, retrying each unsent part."""
     from .bot import send_file
+    from .messenger import admin_routes
     from .providers import telegram
 
     path, now = app.config["DATABASE"], int(app.config["CLOCK"]())
@@ -465,7 +466,7 @@ def notify_review_video(app, owner, object_id):
         blob = db.execute("SELECT body FROM blobs WHERE id=?", (media["id"],)).fetchone()
         require(blob, "Видео недоступно")
         recipients = []
-        for chat in sorted(app.config["ADMIN_TELEGRAM_IDS"]):
+        for chat in admin_routes(app):
             account = db.execute("SELECT * FROM accounts WHERE telegram_id=?", (chat,)).fetchone()
             if account and (account["blocked"] or account["role"] != "admin"):
                 continue

@@ -127,6 +127,14 @@ def register_consultation_commerce(app):
             amount = promotion.get("amount_rub")
             require(type(amount) is int and amount > 0, "Проверьте сохранённую цену консультации")
             total = amount * 100
+        from .messenger import payment_surface
+
+        surface = payment_surface(app, g.db, g.actor["id"], "telegram", "RUB")
+        require(
+            surface != "max" or product["data"].get("web_sales_approved") is True,
+            "Продажа консультации в MAX не согласована",
+            403,
+        )
         payload = {
             "intent_id": intent["id"],
             "product_id": product["id"],
@@ -153,7 +161,7 @@ def register_consultation_commerce(app):
             "total": total,
             "currency": "RUB",
             "provider": rub_provider(app),
-            "surface": "telegram",
+            "surface": surface,
             "expires": g.now + rules["quote_ttl_seconds"],
         }
         quote = insert(g.db, "quote", payload, g.now, g.actor["id"], status="valid")

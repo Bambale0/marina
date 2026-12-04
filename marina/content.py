@@ -485,7 +485,11 @@ def validate(obj):
 
             validate_routes(g.db, d)
         if d["type"] == "privacy":
-            for key in ("require_representative_confirmation", "require_marketing_consent"):
+            for key in (
+                "require_representative_confirmation",
+                "require_marketing_consent",
+                "max_processing_approved",
+            ):
                 require(
                     key not in d or type(d[key]) is bool,
                     "Подтверждения должны быть логическими значениями",
@@ -499,6 +503,13 @@ def validate(obj):
                 or bool(d.get("consent_text", "").strip()),
                 "Добавьте отдельный текст согласия",
             )
+            if d.get("max_processing_approved") is True:
+                require(
+                    d.get("require_marketing_consent") is True
+                    and bool(d.get("marketing_consent_text", "").strip())
+                    and bool(d.get("consent_text", "").strip()),
+                    "Для MAX согласуйте отдельные тексты обработки данных и маркетинга",
+                )
         if d["type"] == "commerce":
             if guide_commerce:
                 offer = g.db.execute(
@@ -685,6 +696,25 @@ def validate(obj):
         )
 
     if obj["kind"] == "policy" and d["type"] == "operations":
+        from urllib.parse import urlsplit
+
+        require(
+            "max_sales_approved" not in d or type(d["max_sales_approved"]) is bool,
+            "Согласование продаж MAX должно быть логическим значением",
+        )
+        for key in ("max_group_url", "max_specialist_contact_url"):
+            if key in d:
+                link = d[key]
+                require(isinstance(link, str), "Ссылка MAX должна быть строкой")
+                if link:
+                    parsed = urlsplit(link)
+                    require(
+                        parsed.scheme == "https"
+                        and parsed.hostname == "max.ru"
+                        and not parsed.username
+                        and not parsed.password,
+                        "Укажите HTTPS-ссылку на max.ru",
+                    )
         if "followup_interval_overrides" in d:
             overrides = d["followup_interval_overrides"]
             require(isinstance(overrides, dict), "Интервалы касаний задаются по аккаунтам")
