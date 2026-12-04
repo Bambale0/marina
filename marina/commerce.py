@@ -590,11 +590,12 @@ def register_commerce(app):
             return guide_quote(
                 g.db, g.actor["id"], p, d, g.now, allow_external_lava=lava_guide_ready(app, p)
             ), 201
-        surface = d.get("surface")
-        require(surface in ("telegram", "web"), "Укажите поверхность покупки")
+        from .messenger import payment_surface
+
+        surface = payment_surface(app, g.db, g.actor["id"], d.get("surface"), product["currency"])
         require(
             g.actor["role"] == "admin"
-            or (surface != "web" and provider != "lava")
+            or (surface not in ("web", "max") and provider != "lava")
             or product.get("web_sales_approved") is True,
             "Веб-продажи пока не согласованы",
         )
@@ -772,7 +773,15 @@ def register_commerce(app):
 
         def create():
             from .scope import require_service
+            from .messenger import payment_surface
 
+            if q["data"].get("surface") == "max":
+                require(
+                    payment_surface(app, g.db, g.actor["id"], "max", q["data"]["currency"])
+                    == "max",
+                    "Неверная поверхность покупки",
+                    403,
+                )
             require_service(g.db, q["data"]["product_snapshot"]["service"])
             require(
                 provider_enabled(app, q["data"].get("provider")),

@@ -2,7 +2,8 @@ import os
 from pathlib import Path
 
 from flask import g
-from . import body, object_get, offset, protected, reason, require
+from . import Problem, body, object_get, offset, protected, reason, require
+from .messenger import admin_routes
 from .db import audit, connect, emit, insert, transaction, unpack, update
 
 
@@ -124,11 +125,15 @@ def notify_consultation(app, owner, object_id, event):
                 if promo.get("eligible") is True
                 else "\nПолная цена, купон не применяется."
             )
-            admin_text += "\nНаписать родителю: tg://user?id=" + str(account["telegram_id"])
+            from .messenger import account_label, contact_link
+
+            admin_text += "\n" + account_label(account["telegram_id"])
+            if contact_link(account["telegram_id"]):
+                admin_text += "\nНаписать родителю: " + contact_link(account["telegram_id"])
     require(account, "Получатель не найден")
     recipients = [("client", account["telegram_id"], client_text)]
-    require(app.config["ADMIN_TELEGRAM_IDS"], "Укажите специалиста для уведомлений")
-    recipients += [("admin", chat, admin_text) for chat in sorted(app.config["ADMIN_TELEGRAM_IDS"])]
+    require(admin_routes(app), "Укажите специалиста для уведомлений")
+    recipients += [("admin", chat, admin_text) for chat in admin_routes(app)]
     for role, chat, text in recipients:
         marker = f"consultation-notice:{booking['id']}:{notice}:{role}:{chat}"
         with transaction(path) as db:
@@ -333,8 +338,8 @@ def notify(app, owner, object_id, event):
         "crm.contact_due",
         "lesson.review_required",
     ):
-        require(app.config["ADMIN_TELEGRAM_IDS"], "Укажите специалиста для уведомлений")
-        for id in app.config["ADMIN_TELEGRAM_IDS"]:
+        require(admin_routes(app), "Укажите специалиста для уведомлений")
+        for id in admin_routes(app):
             telegram(
                 app,
                 "sendMessage",
@@ -416,12 +421,25 @@ def work_once(app, send=None):
                     (event["id"],),
                 )
                 return 1
+            from .messenger import max_id, require_max_sales
+
+            account = db.execute(
+                "SELECT telegram_id FROM accounts WHERE id=?", (order["owner"],)
+            ).fetchone()
+            max_closed = False
+            if account and max_id(account["telegram_id"]) is not None:
+                try:
+                    require_max_sales(app, db)
+                except Problem:
+                    max_closed = True
+                max_closed = max_closed or attempt["data"]["provider"] == "stars"
             if (
                 not uncertain
                 and attempt["status"] == "queued"
                 or attempt["data"]["provider"] == "tbank"
             ) and (
-                not checkout_open(db, order, now)
+                max_closed
+                or not checkout_open(db, order, now)
                 or not provider_enabled(app, attempt["data"]["provider"])
                 or (
                     order["data"].get("product_snapshot", {}).get("service") == "neurocoins"
@@ -771,11 +789,21 @@ def register_operations(app):
         return {
             "metrics": counts,
             "outbox": outbox,
+            "max_inbox": [
+                dict(row)
+                for row in g.db.execute(
+                    "SELECT status,count(*) AS count FROM max_inbox GROUP BY status"
+                )
+            ],
             "integrations": {
                 k: bool(app.config.get(k))
                 for k in (
                     "BOT_TOKEN",
                     "TELEGRAM_WEBHOOK_SECRET",
+                    "MAX_BOT_ENABLED",
+                    "MAX_BOT_TOKEN",
+                    "MAX_WEBHOOK_SECRET",
+                    "MAX_SALES_ENABLED",
                     "LAVA_API_KEY",
                     "LAVA_WEBHOOK_SECRET",
                     "OPENAI_API_KEY",

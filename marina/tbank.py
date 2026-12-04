@@ -217,7 +217,7 @@ def init_invoice(app, attempt):
         503,
     )
     path = data.get("return_path", "/")
-    require(path in ("/", "/wallet"), "Неверная страница возврата")
+    require(path in ("/", "/wallet", "/bot/max"), "Неверная страница возврата")
     if path == "/wallet":
         from .neurocoins import configured_web_origin
 

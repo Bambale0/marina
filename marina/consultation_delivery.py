@@ -2,6 +2,7 @@
 
 from . import object_get, require
 from .db import connect, insert, transaction
+from .messenger import admin_routes
 from .providers import telegram
 
 
@@ -93,8 +94,8 @@ def notify_specialist_event(app, owner, id, event):
                     ),
                 )
         return
-    require(app.config["ADMIN_TELEGRAM_IDS"], "Укажите специалиста для уведомлений")
-    for chat in sorted(app.config["ADMIN_TELEGRAM_IDS"]):
+    require(admin_routes(app), "Укажите специалиста для уведомлений")
+    for chat in admin_routes(app):
         key = event + ":" + id + ":admin:" + str(chat)
         with connect(app.config["DATABASE"]) as db:
             specialist = db.execute(
@@ -133,19 +134,18 @@ def notify_specialist_event(app, owner, id, event):
                     + "\nОбращение: "
                     + id
                 )
+            from .messenger import account_label, contact_link, max_id
+
+            link = contact_link(account["telegram_id"])
+            rows = (
+                [[{"text": "Написать родителю", "url": link}]]
+                if link and max_id(chat) is None
+                else []
+            )
             payload = {
                 "chat_id": chat,
-                "text": text,
-                "reply_markup": {
-                    "inline_keyboard": [
-                        [
-                            {
-                                "text": "Написать родителю",
-                                "url": "tg://user?id=" + str(account["telegram_id"]),
-                            }
-                        ]
-                    ]
-                },
+                "text": text + ("\n" + account_label(account["telegram_id"]) if not link else ""),
+                "reply_markup": {"inline_keyboard": rows},
             }
             if specialist:
                 with transaction(app.config["DATABASE"]) as db:

@@ -1,5 +1,7 @@
 """Owner-supplied six-question funnel, versioned copy and durable follow-ups."""
 
+from .messenger import is_admin_route
+
 import copy
 import hashlib
 import io
@@ -478,8 +480,9 @@ def guide_quote(db, actor, p, d, now, allow_external_lava=False):
         and p["data"].get("age_group") == r["child_age"],
         "Руководство не соответствует скринингу",
     )
-    surface = d.get("surface")
-    require(surface in ("telegram", "web"), "Укажите поверхность покупки")
+    from .messenger import payment_surface
+
+    surface = payment_surface(current_app, db, actor, d.get("surface"), p["data"]["currency"])
     external_lava = (
         p["data"]["currency"] == "RUB"
         and allow_external_lava
@@ -490,7 +493,7 @@ def guide_quote(db, actor, p, d, now, allow_external_lava=False):
         "Внешняя оплата цифрового материала для этой среды не разрешена",
     )
     require(
-        admin or surface != "web" or p["data"].get("web_sales_approved") is True,
+        admin or surface not in ("web", "max") or p["data"].get("web_sales_approved") is True,
         "Веб-продажи пока не согласованы",
     )
     ops = policies(db, "operations")
@@ -1471,7 +1474,7 @@ def followup_times(app, account, snapshot, delivered_at):
         operations = policies(db, "operations")
     overrides = operations["data"].get("followup_interval_overrides", {}) if operations else {}
     interval = overrides.get(account["id"])
-    if interval is None and account["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"]:
+    if interval is None and is_admin_route(app, account["telegram_id"]):
         interval = 900
     return {
         str(f["hours"]): delivered_at
@@ -1499,9 +1502,8 @@ def notify_funnel(app, owner, id, event):
         if event.startswith(("funnel.followup", "funnel.refusal")):
             from .privacy import marketing_allowed
 
-            admin_preview = (
-                event.startswith("funnel.followup.")
-                and account["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"]
+            admin_preview = event.startswith("funnel.followup.") and is_admin_route(
+                app, account["telegram_id"]
             )
             if not admin_preview and not marketing_allowed(db, owner):
                 return
@@ -1537,7 +1539,7 @@ def notify_funnel(app, owner, id, event):
                 right = object_get(db, d.get("guide_right_id"), "right", owner)
                 if right["status"] != "active" or (
                     right["data"].get("access_source") == "admin"
-                    and account["telegram_id"] not in app.config["ADMIN_TELEGRAM_IDS"]
+                    and not is_admin_route(app, account["telegram_id"])
                 ):
                     return
         if event == "funnel.result":
@@ -1545,7 +1547,7 @@ def notify_funnel(app, owner, id, event):
                 db,
                 owner,
                 d.get("child_age"),
-                admin=account["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"],
+                admin=is_admin_route(app, account["telegram_id"]),
                 run_id=id,
             )
         if event in ("funnel.offer", "funnel.cart.first", "funnel.cart.last"):
@@ -1553,7 +1555,7 @@ def notify_funnel(app, owner, id, event):
                 db,
                 owner,
                 d.get("child_age"),
-                admin=account["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"],
+                admin=is_admin_route(app, account["telegram_id"]),
                 run_id=id,
             )
             if prior_guide and event.startswith("funnel.cart"):
@@ -1603,7 +1605,7 @@ def notify_funnel(app, owner, id, event):
                 right = object_get(db, d.get("guide_right_id"), "right", owner)
                 if right["status"] != "active" or (
                     right["data"].get("access_source") == "admin"
-                    and account["telegram_id"] not in app.config["ADMIN_TELEGRAM_IDS"]
+                    and not is_admin_route(app, account["telegram_id"])
                 ):
                     return
                 blob = db.execute(
@@ -1668,7 +1670,14 @@ def notify_funnel(app, owner, id, event):
         else:
             message = bot.send(progress_text(PROGRESS_STEPS[step]))
             message_id = message.get("message_id") if isinstance(message, dict) else None
-            require(isinstance(message_id, int), "Telegram не вернул идентификатор сообщения")
+            from .messenger import max_id
+
+            require(
+                isinstance(message_id, str) and bool(message_id)
+                if max_id(bot.chat) is not None
+                else type(message_id) is int,
+                "Мессенджер не вернул идентификатор сообщения",
+            )
         with transaction(app.config["DATABASE"]) as db:
             current = object_get(db, id)
             update(

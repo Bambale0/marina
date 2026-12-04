@@ -1,10 +1,10 @@
-"""MAX external boundary; deliberately not wired to Telegram identity or routing yet."""
+"""MAX external boundary for the shared Marina messenger routes."""
 
 import hmac
 import re
 from urllib.parse import urlencode, urlsplit
 
-from . import require
+from . import Problem, require
 from .providers import remote
 
 DEFAULT_API_BASE = "https://platform-api2.max.ru"
@@ -70,13 +70,18 @@ def _keyboard(rows):
     return {"type": "inline_keyboard", "payload": {"buttons": converted}}
 
 
+class AttachmentNotReady(Problem):
+    def __init__(self):
+        super().__init__("MAX ещё обрабатывает вложение", 503)
+
+
 class MaxTransport:
     """Transport for private messages and callbacks, with no automatic POST retries."""
 
     def __init__(self, app):
         self.app = app
 
-    def _post(self, path, data, query=None):
+    def _request(self, method, path, data=None, query=None):
         token = self.app.config.get("MAX_BOT_TOKEN")
         require(isinstance(token, str) and bool(token.strip()), "MAX не настроен", 503)
         base = self.app.config.get("MAX_API_BASE_URL", DEFAULT_API_BASE)
@@ -88,12 +93,25 @@ class MaxTransport:
         url = base.rstrip("/") + path
         if query:
             url += "?" + urlencode(query)
-        result = remote(self.app, "POST", url, data, {"Authorization": token})
+        result = remote(self.app, method, url, data, {"Authorization": token})
+        if isinstance(result, dict) and result.get("code") == "attachment.not.ready":
+            raise AttachmentNotReady()
         require(
             isinstance(result, dict) and result.get("success") is not False,
             "MAX отклонил запрос",
             503,
         )
+        return result
+
+    def _post(self, path, data, query=None):
+        return self._request("POST", path, data, query)
+
+    def edit_message(self, message_id, text, buttons=None):
+        require(isinstance(message_id, str) and message_id, "Неверное сообщение MAX")
+        require(isinstance(text, str) and 1 <= len(text) <= 4000, "Неверный текст MAX")
+        body = {"text": text, "attachments": [_keyboard(buttons)] if buttons else []}
+        result = self._request("PUT", "/messages", body, {"message_id": message_id})
+        require(result.get("success") is True, "MAX не подтвердил изменение сообщения", 503)
         return result
 
     def send_message(self, user_id, text, buttons=None):
@@ -107,6 +125,35 @@ class MaxTransport:
         require(isinstance(message, dict), "Неполный ответ MAX", 503)
         return message
 
+    def create_upload(self, kind):
+        require(kind in ("file", "video", "audio", "image"), "Неверный тип вложения")
+        return self._post("/uploads", None, {"type": kind})
+
+    def video_info(self, token):
+        require(
+            isinstance(token, str) and re.fullmatch(r"[a-zA-Z0-9_-]+", token),
+            "Неверный токен видео",
+        )
+        return self._request("GET", "/videos/" + token)
+
+    def send_attachment(self, user_id, kind, token):
+        require(type(user_id) is int and 0 < user_id < 2**63, "Неверный пользователь MAX")
+        require(kind in ("file", "video", "audio", "image"), "Неверный тип вложения")
+        require(isinstance(token, str) and bool(token), "Неверный токен вложения")
+        result = self._post(
+            "/messages",
+            {"attachments": [{"type": kind, "payload": {"token": token}}]},
+            {"user_id": user_id},
+        )
+        require(isinstance(result.get("message"), dict), "Неполный ответ MAX", 503)
+        return result["message"]
+
+    def subscriptions(self):
+        return self._request("GET", "/subscriptions")
+
+    def get_me(self):
+        return self._request("GET", "/me")
+
     def subscribe(self, url, secret):
         require(_https_url(url), "Webhook MAX требует HTTPS")
         require(verify_webhook_secret(secret, secret), "Неверный секрет webhook MAX")
@@ -118,9 +165,7 @@ class MaxTransport:
         return result
 
     def answer_callback(self, callback_id, notification=None):
-        require(
-            isinstance(callback_id, str) and bool(callback_id), "Неверный callback ID MAX"
-        )
+        require(isinstance(callback_id, str) and bool(callback_id), "Неверный callback ID MAX")
         body = {}
         if notification is not None:
             require(isinstance(notification, str), "Неверное уведомление MAX")

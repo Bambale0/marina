@@ -22,7 +22,16 @@ def marketing_choice(db, actor, policy):
 
 
 def marketing_allowed(db, actor):
+    from .messenger import max_id
+
     policy = policies(db, "privacy")
+    account = db.execute("SELECT telegram_id FROM accounts WHERE id=?", (actor,)).fetchone()
+    if account and max_id(account["telegram_id"]) is not None:
+        return bool(
+            policy
+            and policy["data"].get("max_processing_approved") is True
+            and marketing_choice(db, actor, policy) is True
+        )
     if not policy or not policy["data"].get("require_marketing_consent"):
         return True
     return marketing_choice(db, actor, policy) is True
@@ -44,9 +53,19 @@ def offer_accepted(db, actor):
 
 
 def consent_required(db, actor, allow_offer=False):
-    if allow_offer and offer_accepted(db, actor):
+    from .messenger import max_id
+
+    account = db.execute("SELECT telegram_id FROM accounts WHERE id=?", (actor,)).fetchone()
+    is_max = account and max_id(account["telegram_id"]) is not None
+    if allow_offer and not is_max and offer_accepted(db, actor):
         return
     p = policies(db, "privacy")
+    if is_max:
+        require(
+            p and p["data"].get("max_processing_approved") is True,
+            "Условия обработки данных для MAX ещё не опубликованы",
+            403,
+        )
     require(
         p,
         "Условия обработки данных ещё готовятся. Ввод персональных данных пока закрыт.",
@@ -271,6 +290,15 @@ def register_privacy(app):
     @protected()
     def consent():
         d = body()
+        from .messenger import max_id
+
+        if max_id(g.actor["telegram_id"]) is not None:
+            policy = policies(g.db, "privacy")
+            require(
+                policy and policy["data"].get("max_processing_approved") is True,
+                "Условия обработки данных для MAX ещё не опубликованы",
+                403,
+            )
         p = policies(g.db, "privacy")
         require(
             p and d.get("policy_id") == p["id"] and d.get("accepted") is True,

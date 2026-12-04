@@ -122,6 +122,7 @@ def tick_contacts(db, now):
 
 def notify_contact_due(app, owner, id):
     from .consultation_delivery import send_once
+    from .messenger import admin_routes
     from .providers import telegram
 
     with connect(app.config["DATABASE"]) as db:
@@ -130,8 +131,8 @@ def notify_contact_due(app, owner, id):
         app.config["CLOCK"]()
     ):
         return
-    require(app.config["ADMIN_TELEGRAM_IDS"], "Укажите специалиста для уведомлений")
-    for chat in sorted(app.config["ADMIN_TELEGRAM_IDS"]):
+    require(admin_routes(app), "Укажите специалиста для уведомлений")
+    for chat in admin_routes(app):
         marker = (
             "consultation-contact:"
             + id

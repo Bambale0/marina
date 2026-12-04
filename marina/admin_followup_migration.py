@@ -24,7 +24,9 @@ def migrate(app, reason):
             "WHERE o.kind='funnel_run' AND o.status='completed' AND a.blocked=0"
         ).fetchall()
         for row in rows:
-            if row["telegram_id"] not in app.config["ADMIN_TELEGRAM_IDS"]:
+            from .messenger import is_admin_route
+
+            if not is_admin_route(app, row["telegram_id"]):
                 continue
             obj = unpack(row)
             d = obj["data"]

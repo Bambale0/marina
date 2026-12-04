@@ -254,3 +254,12 @@ SQLite-триггеры запрещают переписывать/удалят
 Пошаговый план и ограничения: `docs/release/tbank-runbook.md`.
 
 Статус: **код подготовлен, не развёрнут, платёжный релиз Т-Банка не принят**.
+
+
+## MAX release candidate
+
+Separate MAX transport, authenticated inbox, namespaced identities and shared bot
+flows are implemented behind disabled-by-default flags. See [MAX runbook](max-runbook.md).
+No actual MAX account, token, live webhook or payment has been verified; full
+production acceptance remains gated on a reviewed privacy policy, published MAX
+links, approved sales and live end-to-end checks.

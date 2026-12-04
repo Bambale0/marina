@@ -103,20 +103,27 @@ def receive(bot, message):
     require(
         limit > 0 and attachment.get("file_size", 0) <= limit, "Видео превышает допустимый размер"
     )
-    info = telegram(bot.app, "getFile", {"file_id": attachment["file_id"]})
-    path = info.get("file_path", "")
-    require(path and ".." not in path and not path.startswith("/"), "Не удалось прочитать видео")
-    try:
-        if bot.app.config.get("TELEGRAM_FILE_TRANSPORT"):
-            raw = bot.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
-        else:
-            with urlopen(
-                "https://api.telegram.org/file/bot" + bot.app.config["BOT_TOKEN"] + "/" + path,
-                timeout=20,
-            ) as r:
-                raw = r.read(limit + 1)
-    except Exception:
-        raise Problem("Не удалось скачать видео. Попробуйте ещё раз.") from None
+    if "_max_attachment" in attachment:
+        from .max_media import download as download_max
+
+        raw = download_max(bot.app, attachment, limit)
+    else:
+        info = telegram(bot.app, "getFile", {"file_id": attachment["file_id"]})
+        path = info.get("file_path", "")
+        require(
+            path and ".." not in path and not path.startswith("/"), "Не удалось прочитать видео"
+        )
+        try:
+            if bot.app.config.get("TELEGRAM_FILE_TRANSPORT"):
+                raw = bot.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
+            else:
+                with urlopen(
+                    "https://api.telegram.org/file/bot" + bot.app.config["BOT_TOKEN"] + "/" + path,
+                    timeout=20,
+                ) as r:
+                    raw = r.read(limit + 1)
+        except Exception:
+            raise Problem("Не удалось скачать видео. Попробуйте ещё раз.") from None
     require(0 < len(raw) <= limit, "Видео превышает допустимый размер")
     id = bot.state["data"]["video_task_id"]
     r = bot.client.post(

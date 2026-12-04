@@ -4,6 +4,8 @@ One internal coin is one RUB. Package sizes, service prices and Lava offer IDs
 are published via an approved policy. Only verified provider receipts mint coins.
 """
 
+from .messenger import is_admin_route
+
 import re
 from urllib.parse import urlsplit
 
@@ -605,7 +607,7 @@ def register_neurocoins(app):
         d = body()
         why = reason(d)
         require(
-            g.actor["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"],
+            is_admin_route(app, g.actor["telegram_id"]),
             "Права специалиста отозваны",
             403,
         )
@@ -668,8 +670,7 @@ def register_neurocoins(app):
         d = body()
         why = reason(d)
         require(
-            g.actor["role"] == "admin"
-            and g.actor["telegram_id"] in app.config["ADMIN_TELEGRAM_IDS"],
+            g.actor["role"] == "admin" and is_admin_route(app, g.actor["telegram_id"]),
             "Права специалиста отозваны",
             403,
         )
