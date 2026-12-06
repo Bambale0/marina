@@ -110,6 +110,10 @@ def download(app, attachment, limit):
 
 
 def send_file(app, user_id, filename, content, mime, method):
+    if mime == "application/pdf":
+        from .max_documents import variant
+
+        content = variant(app, content)
     require(
         isinstance(content, bytes) and 0 < len(content) <= LIMIT, "Файл превышает допустимый размер"
     )

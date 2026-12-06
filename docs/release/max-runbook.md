@@ -81,3 +81,20 @@ attachment.not.ready is retried with bounded backoff.
 
 Live moderation, CDN response shapes, the signed webhook, real payment return and
 end-to-end parity are acceptance gates, not claimed by unit tests.
+
+
+## Platform-specific catalogue PDFs
+
+Telegram retains its original SQLite assets byte for byte. MAX's media boundary
+selects a separately reviewed version by SHA-256 of the original material blob.
+For a catalogue material without an approved matching variant, delivery fails closed.
+Personal reports are not rewritten.
+
+Place approved PDF files under a private directory readable by Marina, with names
+`<original asset_id>.pdf`. Set MAX_PDF_MANIFEST to the manifest.json in the same
+directory. Each entry contains asset_id, sha256 (original), max_sha256 (edited),
+and status "approved". Keep drafts separate; review every edited page and link
+before marking approved. Do not copy document bytes into Git. The stable routes
+/bot/max/group and /bot/max/contact resolve only the published MAX operations
+policy URLs; /bot/max resolves the configured bot. Missing or disabled
+destinations return 503 rather than redirecting to Telegram or invented MAX accounts.

@@ -88,6 +88,10 @@ def normalize(update):
 
 
 def register_max(app):
+    from .max_documents import register_max_documents
+
+    register_max_documents(app)
+
     @app.post("/api/webhooks/max")
     def webhook():
         require(enabled(app), "MAX не настроен", 503)
