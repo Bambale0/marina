@@ -312,6 +312,9 @@ const policyTemplates = {
     type: "operations",
     terms: "",
     pause_sales: true,
+    max_sales_approved: false,
+    max_group_url: "",
+    max_specialist_contact_url: "",
     max_open_orders: 0,
     sla_reminder_hours: [],
     renewal_reminder_hours: [],
@@ -326,6 +329,7 @@ const policyTemplates = {
     consent_text: "",
     require_representative_confirmation: false,
     require_marketing_consent: false,
+    max_processing_approved: false,
     marketing_consent_text: "",
   },
   training: {
@@ -544,6 +548,8 @@ async function adminContent() {
 
 async function adminTripwire() {
   const data = await api("/admin/tripwire");
+  // Initial dashboard response may arrive after the user chose another tab.
+  if (current !== "tripwire") return;
   const integrationRows = Object.entries({
     "API Lava.top": data.integrations.lava_api,
     "Ключ webhook Lava.top": data.integrations.lava_webhook,

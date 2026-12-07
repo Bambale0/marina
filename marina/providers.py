@@ -235,6 +235,15 @@ def register_providers(app):
                 "Telegram Stars недоступны в MAX",
                 403,
             )
+            if o["data"].get("product_snapshot", {}).get("service") == "guide":
+                from .max_documents import variant
+
+                asset = g.db.execute(
+                    "SELECT body FROM blobs WHERE id=? AND case_id=? AND mime='application/pdf'",
+                    (o["data"].get("asset_id"), o["data"].get("material_id")),
+                ).fetchone()
+                require(asset, "PDF для MAX недоступен", 503)
+                variant(app, asset["body"])
         if o["data"].get("product_snapshot", {}).get("service") == "neurocoins":
             from .neurocoins import require_external_checkout
 

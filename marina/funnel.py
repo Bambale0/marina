@@ -510,6 +510,10 @@ def guide_quote(db, actor, p, d, now, allow_external_lava=False):
         "Привяжите правила покупки к текущей опубликованной оферте",
     )
     material, asset = material_asset(db, p["data"].get("material_id"))
+    if surface == "max":
+        from .max_documents import variant
+
+        variant(current_app, asset["body"])
     intent = idempotent(
         db,
         "guide-intent:" + actor,
