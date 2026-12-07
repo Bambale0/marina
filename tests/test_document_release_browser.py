@@ -254,3 +254,50 @@ def test_admin_object_filters_ignore_late_response_from_previous_selection(app):
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+
+def test_delayed_initial_dashboard_cannot_replace_objects_tab(app):
+    from tests.test_identity import login
+
+    admin = login(app)
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, args=["--no-sandbox"])
+            page = browser.new_page()
+            token = admin.environ_base["HTTP_AUTHORIZATION"].removeprefix("Bearer ")
+            page.add_init_script(
+                "sessionStorage.setItem('marina-token', " + json.dumps(token) + ");"
+                """
+                const originalFetch = window.fetch;
+                window.fetch = async (...args) => {
+                    const response = await originalFetch(...args);
+                    if (String(args[0]).endsWith('/admin/tripwire')) {
+                        const originalJSON = response.json.bind(response);
+                        response.json = async () => {
+                            const value = await originalJSON();
+                            setTimeout(() => { window.dashboardResponseProcessed = true; }, 0);
+                            return value;
+                        };
+                    }
+                    return response;
+                };
+                """
+            )
+            held = []
+            page.route("https://telegram.org/**", lambda route: route.abort())
+            page.route("**/api/admin/tripwire", lambda route: held.append(route))
+            page.goto("http://127.0.0.1:" + str(server.server_port) + "/admin")
+            with page.expect_response(object_list_response) as objects:
+                page.get_by_role("button", name="Все объекты", exact=True).click()
+            wait_object_list(page, objects.value)
+            assert len(held) == 1
+            held[0].continue_()
+            page.wait_for_function("window.dashboardResponseProcessed === true")
+            expect(page.locator("#main [data-object-list]")).to_have_attribute("aria-busy", "false")
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

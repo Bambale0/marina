@@ -4,16 +4,22 @@ import hashlib
 import hmac
 import json
 import os
+import ssl
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPSHandler, HTTPRedirectHandler, Request, build_opener, urlopen
 
 from flask import Response, g, request
 from . import Problem, body, object_get, protected, reason, require
 from .commerce import checkout_open, confirm, provider_enabled
 from .db import audit, emit, insert, transaction, unpack, update
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
 
 
 def remote(app, method, url, data=None, headers=None, timeout=8):
@@ -25,10 +31,27 @@ def remote(app, method, url, data=None, headers=None, timeout=8):
         method=method,
         headers={"Content-Type": "application/json", **(headers or {})},
     )
+    is_max = url.startswith("https://platform-api2.max.ru/")
     try:
-        with urlopen(req, timeout=timeout) as response:
+        if is_max:
+            context = ssl.create_default_context()
+            if app.config.get("MAX_CA_FILE"):
+                context.load_verify_locations(cafile=app.config["MAX_CA_FILE"])
+            opener = build_opener(_NoRedirect(), HTTPSHandler(context=context)).open
+        else:
+            opener = urlopen
+        with opener(req, timeout=timeout) as response:
             return json.load(response)
-    except (URLError, HTTPError, TimeoutError, ValueError) as error:
+    except HTTPError as error:
+        if is_max:
+            try:
+                payload = json.loads(error.read(16384))
+                if payload.get("code") == "attachment.not.ready":
+                    return {"success": False, "code": "attachment.not.ready"}
+            except (ValueError, AttributeError):
+                pass
+        raise Problem("Внешний сервис недоступен; операция сохранена для проверки", 503) from None
+    except (URLError, TimeoutError, ValueError, OSError) as error:
         # Includes neither URL with bot token nor upstream response body.
         raise Problem("Внешний сервис недоступен; операция сохранена для проверки", 503) from error
 
@@ -36,7 +59,34 @@ def remote(app, method, url, data=None, headers=None, timeout=8):
 def telegram(app, method, data):
     from .telegram_copy import style_message
 
+    original_text = data.get("text")
     data = style_message(method, data)
+    from .messenger import max_id
+
+    recipient = max_id(data.get("chat_id"))
+    if recipient is not None:
+        from .max_transport import MaxTransport
+
+        require(app.config.get("MAX_BOT_ENABLED"), "MAX отключён", 503)
+        client = MaxTransport(app)
+        if (
+            isinstance(data.get("text"), str)
+            and len(data["text"]) > 4000
+            and isinstance(original_text, str)
+        ):
+            data = {**data, "text": original_text}
+        rows = (data.get("reply_markup") or {}).get("inline_keyboard")
+        from .max_copy import max_copy
+
+        text, rows = max_copy(app, data.get("text"), rows)
+        data = {**data, "text": text}
+        if method == "sendMessage":
+            message = client.send_message(recipient, data["text"], buttons=rows)
+            return {"message_id": message.get("body", {}).get("mid")}
+        if method == "editMessageText":
+            client.edit_message(data["message_id"], data["text"], buttons=rows)
+            return {"message_id": data["message_id"]}
+        require(False, "Неподдерживаемая операция MAX", 503)
     require(app.config["BOT_TOKEN"], "Telegram не настроен", 503)
     markup = data.get("reply_markup")
     if isinstance(markup, dict):
@@ -100,7 +150,7 @@ def invoice(app, attempt):
         raise Problem("Сумма счёта слишком велика", 422)
     require(Decimal(str(amount)) * 100 == d["total"], "Сумма счёта теряет точность")
     return_path = d.get("return_path", "/")
-    require(return_path in ("/", "/wallet"), "Неверная страница возврата")
+    require(return_path in ("/", "/wallet", "/bot/max"), "Неверная страница возврата")
     if return_path == "/wallet":
         from .neurocoins import configured_web_origin
 
@@ -175,6 +225,24 @@ def register_providers(app):
     @protected()
     def checkout(id):
         o = object_get(g.db, id, "order", g.actor["id"])
+        from .messenger import max_id, require_max_sales
+
+        if max_id(g.actor["telegram_id"]) is not None:
+            require_max_sales(app, g.db)
+            require(
+                o["data"].get("provider") in ("lava", "tbank"),
+                "Telegram Stars недоступны в MAX",
+                403,
+            )
+            if o["data"].get("product_snapshot", {}).get("service") == "guide":
+                from .max_documents import variant
+
+                asset = g.db.execute(
+                    "SELECT body FROM blobs WHERE id=? AND case_id=? AND mime='application/pdf'",
+                    (o["data"].get("asset_id"), o["data"].get("material_id")),
+                ).fetchone()
+                require(asset, "PDF для MAX недоступен", 503)
+                variant(app, asset["body"])
         if o["data"].get("product_snapshot", {}).get("service") == "neurocoins":
             from .neurocoins import require_external_checkout
 
@@ -221,7 +289,13 @@ def register_providers(app):
             "total": d["total"],
             "title": product["title"],
             "terms": product["terms"],
-            "return_path": ("/wallet" if product.get("service") == "neurocoins" else "/"),
+            "return_path": (
+                "/wallet"
+                if product.get("service") == "neurocoins"
+                else "/bot/max"
+                if max_id(g.actor["telegram_id"]) is not None
+                else "/"
+            ),
         }
         if d["provider"] == "tbank":
             require(

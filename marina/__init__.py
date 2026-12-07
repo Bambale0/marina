@@ -69,6 +69,38 @@ def protected(admin=False):
                 require(account, "Войдите через Telegram", 401)
                 g.actor = dict(account)
                 require(not account["blocked"], "Доступ ограничен", 403)
+                from .messenger import max_id, is_admin_route
+
+                if max_id(account["telegram_id"]) is not None:
+                    require(g.app.config.get("MAX_BOT_ENABLED"), "MAX отключён", 403)
+                    actual_role = (
+                        "admin" if is_admin_route(g.app, account["telegram_id"]) else "client"
+                    )
+                    if actual_role != account["role"]:
+                        db.execute(
+                            "UPDATE accounts SET role=? WHERE id=?", (actual_role, account["id"])
+                        )
+                        account = db.execute(
+                            "SELECT * FROM accounts WHERE id=?", (account["id"],)
+                        ).fetchone()
+                        g.actor = dict(account)
+                    is_payment_action = (
+                        request.path.startswith(
+                            ("/api/quotes", "/api/orders", "/api/intents", "/api/wallet/")
+                        )
+                        or (
+                            request.path.startswith("/api/funnel-runs/")
+                            and request.path.endswith("/purchase")
+                        )
+                        or (
+                            request.path.startswith("/api/funnel-bookings/")
+                            and request.path.endswith("/quote")
+                        )
+                    )
+                    if request.method not in ("GET", "HEAD") and is_payment_action:
+                        from .messenger import require_max_sales
+
+                        require_max_sales(g.app, db)
                 require(
                     not admin or account["role"] == "admin",
                     "Требуются права специалиста",
@@ -137,6 +169,18 @@ def create_app(config=None):
         ),
         BOT_TOKEN=os.getenv("BOT_TOKEN", ""),
         BOT_USERNAME=os.getenv("BOT_USERNAME", ""),
+        MAX_BOT_ENABLED=os.getenv("MAX_BOT_ENABLED") == "1",
+        MAX_BOT_TOKEN=os.getenv("MAX_BOT_TOKEN", ""),
+        MAX_CA_FILE=os.getenv("MAX_CA_FILE", ""),
+        MAX_WEBHOOK_SECRET=os.getenv("MAX_WEBHOOK_SECRET", ""),
+        MAX_ADMIN_IDS={int(v) for v in os.getenv("MAX_ADMIN_IDS", "").split(",") if v},
+        MAX_SALES_ENABLED=os.getenv("MAX_SALES_ENABLED") == "1",
+        MAX_BOT_USERNAME=os.getenv("MAX_BOT_USERNAME", ""),
+        MAX_MEDIA_HOST_SUFFIXES=tuple(
+            v.strip().lower()
+            for v in os.getenv("MAX_MEDIA_HOST_SUFFIXES", "okcdn.ru,max.ru,mycdn.me").split(",")
+            if v.strip()
+        ),
         ADMIN_TELEGRAM_IDS={int(v) for v in os.getenv("ADMIN_TELEGRAM_IDS", "").split(",") if v},
         CLOCK=time.time,
         MAX_CONTENT_LENGTH=20 * 1024 * 1024,
@@ -253,6 +297,17 @@ def create_app(config=None):
             503,
         )
         response = redirect("https://t.me/" + username)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.get("/bot/max")
+    def open_max_bot():
+        from .messenger import max_username
+
+        require(app.config.get("MAX_BOT_ENABLED"), "MAX не настроен", 503)
+        username = max_username(app)
+        require(username, "MAX-бот не настроен", 503)
+        response = redirect("https://max.ru/" + username)
         response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -603,6 +658,9 @@ def create_app(config=None):
     from .analytics import register_analytics
 
     register_analytics(app)
+    from .max_bot import register_max
+
+    register_max(app)
     return app
 
 

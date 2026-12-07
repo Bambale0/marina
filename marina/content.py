@@ -27,16 +27,44 @@ def material_source_digest(data):
     ).hexdigest()
 
 
+def current_offer(db, scope=None):
+    """A MAX offer is a reviewed copy tied to the current shared commercial offer."""
+    base = unpack(
+        db.execute(
+            "SELECT * FROM objects WHERE kind='template' AND status='published' "
+            "AND json_extract(data,'$.type')='offer' "
+            "AND coalesce(json_extract(data,'$.scope'),'')='' "
+            "ORDER BY updated DESC,rowid DESC LIMIT 1"
+        ).fetchone()
+    )
+    if scope != "max":
+        return base
+    if not base:
+        return None
+    return unpack(
+        db.execute(
+            "SELECT * FROM objects WHERE kind='template' AND status='published' "
+            "AND json_extract(data,'$.type')='offer' "
+            "AND json_extract(data,'$.scope')='max' "
+            "AND json_extract(data,'$.source_offer_id')=? "
+            "ORDER BY updated DESC,rowid DESC LIMIT 1",
+            (base["id"],),
+        ).fetchone()
+    )
+
+
+def actor_offer(db, actor):
+    from .privacy import actor_is_max
+
+    return current_offer(db, "max" if actor_is_max(db, actor) else None)
+
+
 def register_content(app):
     @app.get("/api/offer")
     @protected()
     def published_offer():
-        row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        require(row, "Оферта пока не опубликована", 404)
-        obj = unpack(row)
+        obj = actor_offer(g.db, g.actor["id"])
+        require(obj, "Оферта пока не опубликована", 404)
         accepted = bool(
             g.db.execute(
                 "SELECT 1 FROM objects WHERE kind='offer_acceptance' AND owner=? "
@@ -55,12 +83,8 @@ def register_content(app):
     @protected()
     def accept_offer():
         data = body()
-        row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        require(row, "Оферта пока не опубликована", 404)
-        offer = unpack(row)
+        offer = actor_offer(g.db, g.actor["id"])
+        require(offer, "Оферта пока не опубликована", 404)
         require(data.get("offer_id") == offer["id"], "Откройте актуальную редакцию оферты")
 
         from .screening import idempotent
@@ -233,6 +257,15 @@ def register_content(app):
             while previous_id and previous_id not in visited and len(visited) < 100:
                 visited.add(previous_id)
                 previous = object_get(g.db, previous_id, obj["kind"])
+                if obj["kind"] in ("policy", "template") and payload.get("type") in (
+                    "privacy",
+                    "offer",
+                ):
+                    require(
+                        previous["data"].get("scope") == payload.get("scope"),
+                        "Нельзя заменять документ другой платформы",
+                        409,
+                    )
                 if previous["status"] == "published":
                     archived = update(g.db, previous, g.now, status="archived")
                     audit(
@@ -485,7 +518,11 @@ def validate(obj):
 
             validate_routes(g.db, d)
         if d["type"] == "privacy":
-            for key in ("require_representative_confirmation", "require_marketing_consent"):
+            for key in (
+                "require_representative_confirmation",
+                "require_marketing_consent",
+                "max_processing_approved",
+            ):
                 require(
                     key not in d or type(d[key]) is bool,
                     "Подтверждения должны быть логическими значениями",
@@ -499,6 +536,13 @@ def validate(obj):
                 or bool(d.get("consent_text", "").strip()),
                 "Добавьте отдельный текст согласия",
             )
+            if d.get("max_processing_approved") is True:
+                require(
+                    d.get("require_marketing_consent") is True
+                    and bool(d.get("marketing_consent_text", "").strip())
+                    and bool(d.get("consent_text", "").strip()),
+                    "Для MAX согласуйте отдельные тексты обработки данных и маркетинга",
+                )
         if d["type"] == "commerce":
             if guide_commerce:
                 offer = g.db.execute(
@@ -679,12 +723,37 @@ def validate(obj):
             "Укажите лимит файлов до 20 МБ и срок хранения",
         )
     if obj["kind"] == "template":
+        if d.get("type") == "offer" and d.get("scope") == "max":
+            base = current_offer(g.db)
+            require(
+                base and d.get("source_offer_id") == base["id"],
+                "Привяжите оферту MAX к действующей общей оферте",
+            )
         require(
             d.get("type") and isinstance(d.get("text"), str) and d["text"].strip(),
             "Укажите тип и текст шаблона",
         )
 
     if obj["kind"] == "policy" and d["type"] == "operations":
+        from urllib.parse import urlsplit
+
+        require(
+            "max_sales_approved" not in d or type(d["max_sales_approved"]) is bool,
+            "Согласование продаж MAX должно быть логическим значением",
+        )
+        for key in ("max_group_url", "max_specialist_contact_url"):
+            if key in d:
+                link = d[key]
+                require(isinstance(link, str), "Ссылка MAX должна быть строкой")
+                if link:
+                    parsed = urlsplit(link)
+                    require(
+                        parsed.scheme == "https"
+                        and parsed.hostname == "max.ru"
+                        and not parsed.username
+                        and not parsed.password,
+                        "Укажите HTTPS-ссылку на max.ru",
+                    )
         if "followup_interval_overrides" in d:
             overrides = d["followup_interval_overrides"]
             require(isinstance(overrides, dict), "Интервалы касаний задаются по аккаунтам")

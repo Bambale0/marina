@@ -39,7 +39,10 @@ def init_registry(app):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["init", "worker", "poll", "backup", "verify"])
+    parser.add_argument(
+        "command",
+        choices=["init", "worker", "poll", "backup", "verify", "max-subscribe", "max-status"],
+    )
     parser.add_argument("--path")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
@@ -55,11 +58,17 @@ def main():
 
         while True:
             tick(app)
-            count = work_once(app)
+            from .max_bot import work_once as max_work_once
+
+            count = work_once(app) + max_work_once(app)
             if args.once:
                 break
             if not count:
                 time.sleep(1)
+    elif args.command in ("max-subscribe", "max-status"):
+        from .max_bot import subscription_status
+
+        print(subscription_status(app, subscribe=args.command == "max-subscribe"))
     elif args.command in ("backup", "verify"):
         parser.error("--path is required") if not args.path else None
         from .operations import backup, verify_backup
