@@ -11,6 +11,7 @@ from urllib.request import Request, urlopen
 from . import Problem, age_months, object_get, require, sessions
 from .db import audit, connect, insert, transaction, uid, unpack, update
 from .intro_activities import ACTIVITY_INTRO
+from .messenger import account_label, is_admin_route, max_id
 from .onboarding import AGE_GROUPS, screen
 from .providers import telegram
 
@@ -98,7 +99,7 @@ def trusted_client(app, user):
     now = int(app.config["CLOCK"]())
     with transaction(app.config["DATABASE"]) as db:
         row = db.execute("SELECT * FROM accounts WHERE telegram_id=?", (user["id"],)).fetchone()
-        role = "admin" if user["id"] in app.config["ADMIN_TELEGRAM_IDS"] else "client"
+        role = "admin" if is_admin_route(app, user["id"]) else "client"
         if row is None:
             account_id = uid()
             db.execute(
@@ -237,7 +238,7 @@ class Bot:
 
     def require_admin(self):
         require(
-            self.user["id"] in self.app.config["ADMIN_TELEGRAM_IDS"],
+            is_admin_route(self.app, self.user["id"]),
             "Недостаточно прав",
             403,
         )
@@ -246,7 +247,12 @@ class Bot:
         self.require_admin()
         self.cancel_admin_prompt()
         return self.send(
-            "Админка Марины в Telegram. Выберите раздел. Все изменения и чувствительные "
+            (
+                "Админка Марины в MAX. "
+                if max_id(self.chat) is not None
+                else "Админка Марины в Telegram. "
+            )
+            + "Выберите раздел. Все изменения и чувствительные "
             "действия сохраняются с указанной вами причиной в неизменяемом журнале.",
             [
                 ("Трипваер", "admin_tripwire", {}),
@@ -580,7 +586,7 @@ class Bot:
         lines = [
             "Клиент: " + str(account.get("name") or "Без имени"),
             "Статус: " + ("ограничен" if account.get("blocked") else "активен"),
-            "Telegram ID: " + str(account["telegram_id"]),
+            account_label(account["telegram_id"]),
             "Активных сессий: "
             + str(sum(1 for session in card["sessions"] if not session["revoked"])),
             "Объектов: " + str(len(card["objects"])),
@@ -616,20 +622,30 @@ class Bot:
         document = message.get("document")
         require(document, "Отправьте документ")
         require(document.get("file_size", 0) <= limit, "Файл превышает допустимый размер")
-        info = telegram(self.app, "getFile", {"file_id": document["file_id"]})
-        path = info.get("file_path", "")
-        require(path and ".." not in path and not path.startswith("/"), "Не удалось прочитать файл")
-        try:
-            if self.app.config.get("TELEGRAM_FILE_TRANSPORT"):
-                content = self.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
-            else:
-                with urlopen(
-                    "https://api.telegram.org/file/bot" + self.app.config["BOT_TOKEN"] + "/" + path,
-                    timeout=20,
-                ) as response:
-                    content = response.read(limit + 1)
-        except Exception:
-            raise Problem("Не удалось скачать файл") from None
+        if "_max_attachment" in document:
+            from .max_media import download as download_max
+
+            content = download_max(self.app, document, limit)
+        else:
+            info = telegram(self.app, "getFile", {"file_id": document["file_id"]})
+            path = info.get("file_path", "")
+            require(
+                path and ".." not in path and not path.startswith("/"), "Не удалось прочитать файл"
+            )
+            try:
+                if self.app.config.get("TELEGRAM_FILE_TRANSPORT"):
+                    content = self.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
+                else:
+                    with urlopen(
+                        "https://api.telegram.org/file/bot"
+                        + self.app.config["BOT_TOKEN"]
+                        + "/"
+                        + path,
+                        timeout=20,
+                    ) as response:
+                        content = response.read(limit + 1)
+            except Exception:
+                raise Problem("Не удалось скачать файл") from None
         require(0 < len(content) <= limit, "Файл превышает допустимый размер")
         return (
             content,
@@ -1188,13 +1204,16 @@ class Bot:
                 link = (operations["data"].get("group_url") if operations else None) or (
                     funnel["data"].get("channel_url") if funnel else None
                 )
+            is_max = max_id(self.chat) is not None
+            if is_max:
+                link = operations["data"].get("max_group_url") if operations else None
             if (
                 isinstance(link, str)
                 and urlparse(link).scheme == "https"
-                and urlparse(link).hostname == "t.me"
+                and urlparse(link).hostname == ("max.ru" if is_max else "t.me")
             ):
                 self.send(
-                    "Откройте наше сообщество в Telegram:",
+                    "Откройте наше сообщество в " + ("MAX:" if is_max else "Telegram:"),
                     [("👥 Перейти в группу или канал", "url", {"url": link})],
                 )
             else:
@@ -1215,10 +1234,13 @@ class Bot:
                     or (funnel["data"].get("contact_url") if funnel else None)
                     or (routes["data"].get("contact_url") if routes else None)
                 )
+            is_max = max_id(self.chat) is not None
+            if is_max:
+                link = operations["data"].get("max_specialist_contact_url") if operations else None
             if (
                 isinstance(link, str)
                 and urlparse(link).scheme == "https"
-                and urlparse(link).hostname == "t.me"
+                and urlparse(link).hostname == ("max.ru" if is_max else "t.me")
             ):
                 self.send(
                     "Напишите специалисту в личные сообщения:",
@@ -2655,7 +2677,7 @@ class Bot:
         if text == "/coins":
             return self.action("wallet", {})
         if text == "/id":
-            return self.send("Ваш Telegram ID: " + str(self.user["id"]))
+            return self.send("Ваш " + account_label(self.user["id"]))
         if text == "/admin":
             return self.admin_menu()
         if text == "/queue":
@@ -2674,7 +2696,7 @@ class Bot:
         if text == "/profiles":
             return self.action("profiles", {})
         if text == "/login":
-            if self.user["id"] in self.app.config["ADMIN_TELEGRAM_IDS"]:
+            if is_admin_route(self.app, self.user["id"]):
                 return self.send(
                     "Управление специалиста доступно прямо в Telegram.",
                     [("Открыть админку", "admin_menu", {})],
@@ -3104,27 +3126,33 @@ class Bot:
                 limit > 0 and attachment.get("file_size", 0) <= limit,
                 "Видео превышает допустимый размер",
             )
-            info = telegram(self.app, "getFile", {"file_id": attachment["file_id"]})
-            path = info.get("file_path", "")
-            require(
-                path and ".." not in path and not path.startswith("/"), "Не удалось прочитать видео"
-            )
-            try:
-                if self.app.config.get("TELEGRAM_FILE_TRANSPORT"):
-                    content = self.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
-                else:
-                    with urlopen(
-                        "https://api.telegram.org/file/bot"
-                        + self.app.config["BOT_TOKEN"]
-                        + "/"
-                        + path,
-                        timeout=20,
-                    ) as response:
-                        content = response.read(limit + 1)
-            except Exception:
-                raise Problem(
-                    "Не удалось скачать видео. Попробуйте отправить его ещё раз."
-                ) from None
+            if "_max_attachment" in attachment:
+                from .max_media import download as download_max
+
+                content = download_max(self.app, attachment, limit)
+            else:
+                info = telegram(self.app, "getFile", {"file_id": attachment["file_id"]})
+                path = info.get("file_path", "")
+                require(
+                    path and ".." not in path and not path.startswith("/"),
+                    "Не удалось прочитать видео",
+                )
+                try:
+                    if self.app.config.get("TELEGRAM_FILE_TRANSPORT"):
+                        content = self.app.config["TELEGRAM_FILE_TRANSPORT"](path, limit)
+                    else:
+                        with urlopen(
+                            "https://api.telegram.org/file/bot"
+                            + self.app.config["BOT_TOKEN"]
+                            + "/"
+                            + path,
+                            timeout=20,
+                        ) as response:
+                            content = response.read(limit + 1)
+                except Exception:
+                    raise Problem(
+                        "Не удалось скачать видео. Попробуйте отправить его ещё раз."
+                    ) from None
             require(0 < len(content) <= limit, "Видео превышает допустимый размер")
             result = self.client.post(
                 "/api/video-reviews/" + self.state["data"]["video_review_id"] + "/video",
@@ -3158,17 +3186,22 @@ class Bot:
                 or message.get("voice")
                 or message["document"]
             )
-            info = telegram(self.app, "getFile", {"file_id": attachment["file_id"]})
-            path = info.get("file_path", "")
-            require(
-                path and ".." not in path and not path.startswith("/"),
-                "Не удалось прочитать вложение",
-            )
-            with urlopen(
-                "https://api.telegram.org/file/bot" + self.app.config["BOT_TOKEN"] + "/" + path,
-                timeout=15,
-            ) as response:
-                content = response.read(20 * 1024 * 1024 + 1)
+            if "_max_attachment" in attachment:
+                from .max_media import download as download_max
+
+                content = download_max(self.app, attachment, 20 * 1024 * 1024)
+            else:
+                info = telegram(self.app, "getFile", {"file_id": attachment["file_id"]})
+                path = info.get("file_path", "")
+                require(
+                    path and ".." not in path and not path.startswith("/"),
+                    "Не удалось прочитать вложение",
+                )
+                with urlopen(
+                    "https://api.telegram.org/file/bot" + self.app.config["BOT_TOKEN"] + "/" + path,
+                    timeout=15,
+                ) as response:
+                    content = response.read(20 * 1024 * 1024 + 1)
             require(len(content) <= 20 * 1024 * 1024, "Максимальный размер 20 МБ")
             mime = attachment.get("mime_type", "audio/ogg" if message.get("voice") else "video/mp4")
             result = self.client.post(
@@ -3346,7 +3379,7 @@ class Bot:
             self.send("Уточнение принято. Специалисту отведено 48 часов на ответ.", MENU)
         else:
             self.send(
-                "Выберите действие в меню. Ваш Telegram ID: " + str(self.user["id"]),
+                "Выберите действие в меню. Ваш " + account_label(self.user["id"]),
                 MENU,
             )
 
@@ -3370,7 +3403,14 @@ def handle_update(app, update):
     callback = update.get("callback_query")
     message = callback.get("message", {}) if callback else update.get("message", {})
     user = callback.get("from") if callback else message.get("from")
-    if not user or user.get("is_bot") or message.get("chat", {}).get("type") != "private":
+    if (
+        not user
+        or user.get("is_bot")
+        or type(user.get("id")) is not int
+        or user["id"] <= 0
+        or message.get("chat", {}).get("type") != "private"
+        or message["chat"].get("id") != user["id"]
+    ):
         return
     try:
         bot = Bot(app, user, message["chat"]["id"], update["update_id"])
@@ -3444,6 +3484,12 @@ def poll(app, once=False):
 
 def send_file(app, chat, filename, content, mime, method="sendDocument"):
     """Upload a file to the same authenticated private chat; no public file URL."""
+    recipient = max_id(chat)
+    if recipient is not None:
+        from .max_media import send_file as send_max_file
+
+        require(app.config.get("MAX_BOT_ENABLED"), "MAX отключён", 503)
+        return send_max_file(app, recipient, filename, content, mime, method)
     if app.config.get("FILE_TRANSPORT"):
         return app.config["FILE_TRANSPORT"](chat, filename, content, mime, method)
     boundary = secrets.token_hex(24)
