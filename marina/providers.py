@@ -76,11 +76,10 @@ def telegram(app, method, data):
         ):
             data = {**data, "text": original_text}
         rows = (data.get("reply_markup") or {}).get("inline_keyboard")
-        if rows:
-            rows = [
-                [b for b in row if not str(b.get("url", "")).startswith("tg://")] for row in rows
-            ]
-            rows = [row for row in rows if row] or None
+        from .max_copy import max_copy
+
+        text, rows = max_copy(app, data.get("text"), rows)
+        data = {**data, "text": text}
         if method == "sendMessage":
             message = client.send_message(recipient, data["text"], buttons=rows)
             return {"message_id": message.get("body", {}).get("mid")}

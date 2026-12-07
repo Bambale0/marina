@@ -238,3 +238,177 @@ def test_max_download_validates_host_and_size(app):
             media_url(app, url)
     with pytest.raises(Problem):
         download(app, message["document"], 3)
+
+
+def test_max_privacy_copy_does_not_replace_telegram_policy(app):
+    from marina.bot import Bot
+    from tests.test_screening import publish
+
+    configure(app)
+    admin = login(app)
+    base = {
+        "type": "privacy",
+        "terms": "Telegram policy fixture",
+        "media_max_bytes": 1000000,
+        "retention_days": 30,
+        "require_representative_confirmation": True,
+        "consent_text": "Telegram consent",
+        "require_marketing_consent": True,
+        "marketing_consent_text": "Telegram marketing",
+    }
+    telegram_policy = publish(admin, "policy", base)
+    telegram = login(app, 2)
+    assert (
+        telegram.post(
+            "/api/consents",
+            json={
+                "policy_id": telegram_policy["id"],
+                "accepted": True,
+                "representative_confirmed": True,
+            },
+        ).status_code
+        == 200
+    )
+    max_client = Bot(app, {"id": "max:2"}, "max:2", "fixture").client
+    assert max_client.get("/api/privacy").json["policy"] is None
+    max_policy = publish(
+        admin,
+        "policy",
+        {
+            **base,
+            "scope": "max",
+            "terms": "MAX policy fixture",
+            "consent_text": "MAX consent",
+            "marketing_consent_text": "MAX marketing",
+            "max_processing_approved": True,
+        },
+    )
+    assert telegram.get("/api/privacy").json["policy"]["id"] == telegram_policy["id"]
+    assert telegram.get("/api/privacy").json["accepted"] is True
+    assert max_client.get("/api/privacy").json["policy"]["id"] == max_policy["id"]
+    assert (
+        max_client.post(
+            "/api/consents",
+            json={
+                "policy_id": telegram_policy["id"],
+                "accepted": True,
+                "representative_confirmed": True,
+            },
+        ).status_code
+        >= 400
+    )
+    assert (
+        max_client.post(
+            "/api/consents",
+            json={
+                "policy_id": max_policy["id"],
+                "accepted": True,
+                "representative_confirmed": True,
+            },
+        ).status_code
+        == 200
+    )
+    assert max_client.get("/api/privacy").json["accepted"] is True
+    assert b"MAX policy fixture" in app.test_client().get("/privacy/max").data
+    assert b"Telegram policy fixture" in app.test_client().get("/privacy").data
+
+
+def test_max_offer_copy_keeps_telegram_offer_and_acceptance(app):
+    from marina.bot import Bot
+    from tests.test_screening import publish
+
+    configure(app)
+    admin = login(app)
+    original = publish(admin, "template", {"type": "offer", "text": "Telegram offer"})
+    telegram = login(app, 2)
+    assert (
+        telegram.post("/api/offer-acceptances", json={"offer_id": original["id"]}).status_code
+        == 200
+    )
+    max_client = Bot(app, {"id": "max:2"}, "max:2", "fixture").client
+    assert max_client.get("/api/offer").status_code == 404
+    max_offer = publish(
+        admin,
+        "template",
+        {"type": "offer", "scope": "max", "source_offer_id": original["id"], "text": "MAX offer"},
+    )
+    assert telegram.get("/api/offer").json["id"] == original["id"]
+    assert telegram.get("/api/offer").json["accepted"] is True
+    assert max_client.get("/api/offer").json["id"] == max_offer["id"]
+    assert (
+        max_client.post("/api/offer-acceptances", json={"offer_id": original["id"]}).status_code
+        >= 400
+    )
+    assert (
+        max_client.post("/api/offer-acceptances", json={"offer_id": max_offer["id"]}).status_code
+        == 200
+    )
+    assert b"MAX offer" in app.test_client().get("/offer/max").data
+    assert b"Telegram offer" in app.test_client().get("/offer").data
+    publish(admin, "template", {"type": "offer", "text": "Telegram next edition"})
+    assert max_client.get("/api/offer").status_code == 404
+
+
+def test_max_outgoing_copy_rewrites_platform_links_and_keeps_bank_url(app):
+    from marina.providers import telegram
+    from tests.test_screening import publish
+
+    calls = configure(app)
+    app.config.update(
+        PUBLIC_URL="https://fixture.test",
+        BOT_USERNAME="fixture_telegram_bot",
+        MAX_BOT_USERNAME="fixture_max_bot",
+    )
+    admin = login(app)
+    publish(
+        admin,
+        "policy",
+        {
+            "type": "operations",
+            "terms": "Fixture",
+            "pause_sales": False,
+            "max_open_orders": 0,
+            "sla_reminder_hours": [],
+            "renewal_reminder_hours": [],
+        },
+    )
+    # Legacy links are classified from existing source configuration, not
+    # mapped to a guessed MAX username.
+    from marina.db import insert, transaction
+
+    with transaction(app.config["DATABASE"]) as db:
+        insert(
+            db,
+            "funnel",
+            {
+                "channel_url": "https://t.me/fixture_channel",
+                "contact_url": "https://t.me/fixture_specialist",
+            },
+            app.clock[0],
+            status="published",
+        )
+    data = {
+        "chat_id": "max:2",
+        "text": "Напишите в Telegram: @fixture_specialist. Канал: https://t.me/fixture_channel",
+        "reply_markup": {
+            "inline_keyboard": [
+                [{"text": "Telegram-канал", "url": "https://t.me/fixture_channel"}],
+                [{"text": "Написать", "url": "https://t.me/fixture_specialist"}],
+                [{"text": "Оплатить", "url": "https://securepay.tinkoff.ru/fixture"}],
+                [{"text": "Бот", "url": "https://t.me/fixture_telegram_bot"}],
+            ]
+        },
+    }
+    telegram(app, "sendMessage", data)
+    body = calls[-1][2]
+    assert "Telegram" not in body["text"] and "t.me/" not in body["text"]
+    assert "https://fixture.test/bot/max/contact" in body["text"]
+    assert "https://fixture.test/bot/max/group" in body["text"]
+    urls = [b["url"] for row in body["attachments"][0]["payload"]["buttons"] for b in row]
+    assert urls == [
+        "https://fixture.test/bot/max/group",
+        "https://fixture.test/bot/max/contact",
+        "https://securepay.tinkoff.ru/fixture",
+        "https://fixture.test/bot/max",
+    ]
+    assert data["text"].startswith("Напишите в Telegram")

@@ -98,3 +98,25 @@ before marking approved. Do not copy document bytes into Git. The stable routes
 /bot/max/group and /bot/max/contact resolve only the published MAX operations
 policy URLs; /bot/max resolves the configured bot. Missing or disabled
 destinations return 503 rather than redirecting to Telegram or invented MAX accounts.
+
+## Existing Telegram content parity
+
+Use the shared current catalog, tariffs, T-Bank/Lava selection and bank webhook.
+Outbound MAX messages translate known legacy channel/contact links from the
+published funnel configuration into the stable public MAX redirects, keeping
+bank links and underlying snapshots intact. Telegram output is unchanged.
+
+Publish a separate privacy policy with type "privacy", scope "max" and
+max_processing_approved=true only after specialist review. The Telegram policy
+and its existing consents remain current for Telegram. Public paths are
+/privacy/max and /privacy/max/consent. Publish a separate offer template with
+type "offer", scope "max", source_offer_id equal to the current unscoped offer
+ID. MAX guide and consultation quotes retain the shared price/policy and store
+the separate offer snapshot. If the underlying offer changes, review its MAX
+copy before accepting new orders. Public offer path: /offer/max.
+
+The production candidate documents can be staged as drafts from the published
+source versions; do not copy approval metadata or approve on the specialist's
+behalf. Do not mark PDF variants approved before reviewing the edited pages and
+their link destinations. Keep MAX_BOT_ENABLED=0 until deployment and approval
+gates are satisfied; MAX_SALES_ENABLED is the separate operator feature flag.

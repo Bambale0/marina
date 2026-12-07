@@ -27,16 +27,44 @@ def material_source_digest(data):
     ).hexdigest()
 
 
+def current_offer(db, scope=None):
+    """A MAX offer is a reviewed copy tied to the current shared commercial offer."""
+    base = unpack(
+        db.execute(
+            "SELECT * FROM objects WHERE kind='template' AND status='published' "
+            "AND json_extract(data,'$.type')='offer' "
+            "AND coalesce(json_extract(data,'$.scope'),'')='' "
+            "ORDER BY updated DESC,rowid DESC LIMIT 1"
+        ).fetchone()
+    )
+    if scope != "max":
+        return base
+    if not base:
+        return None
+    return unpack(
+        db.execute(
+            "SELECT * FROM objects WHERE kind='template' AND status='published' "
+            "AND json_extract(data,'$.type')='offer' "
+            "AND json_extract(data,'$.scope')='max' "
+            "AND json_extract(data,'$.source_offer_id')=? "
+            "ORDER BY updated DESC,rowid DESC LIMIT 1",
+            (base["id"],),
+        ).fetchone()
+    )
+
+
+def actor_offer(db, actor):
+    from .privacy import actor_is_max
+
+    return current_offer(db, "max" if actor_is_max(db, actor) else None)
+
+
 def register_content(app):
     @app.get("/api/offer")
     @protected()
     def published_offer():
-        row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        require(row, "Оферта пока не опубликована", 404)
-        obj = unpack(row)
+        obj = actor_offer(g.db, g.actor["id"])
+        require(obj, "Оферта пока не опубликована", 404)
         accepted = bool(
             g.db.execute(
                 "SELECT 1 FROM objects WHERE kind='offer_acceptance' AND owner=? "
@@ -55,12 +83,8 @@ def register_content(app):
     @protected()
     def accept_offer():
         data = body()
-        row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        require(row, "Оферта пока не опубликована", 404)
-        offer = unpack(row)
+        offer = actor_offer(g.db, g.actor["id"])
+        require(offer, "Оферта пока не опубликована", 404)
         require(data.get("offer_id") == offer["id"], "Откройте актуальную редакцию оферты")
 
         from .screening import idempotent
@@ -233,6 +257,15 @@ def register_content(app):
             while previous_id and previous_id not in visited and len(visited) < 100:
                 visited.add(previous_id)
                 previous = object_get(g.db, previous_id, obj["kind"])
+                if obj["kind"] in ("policy", "template") and payload.get("type") in (
+                    "privacy",
+                    "offer",
+                ):
+                    require(
+                        previous["data"].get("scope") == payload.get("scope"),
+                        "Нельзя заменять документ другой платформы",
+                        409,
+                    )
                 if previous["status"] == "published":
                     archived = update(g.db, previous, g.now, status="archived")
                     audit(
@@ -690,6 +723,12 @@ def validate(obj):
             "Укажите лимит файлов до 20 МБ и срок хранения",
         )
     if obj["kind"] == "template":
+        if d.get("type") == "offer" and d.get("scope") == "max":
+            base = current_offer(g.db)
+            require(
+                base and d.get("source_offer_id") == base["id"],
+                "Привяжите оферту MAX к действующей общей оферте",
+            )
         require(
             d.get("type") and isinstance(d.get("text"), str) and d["text"].strip(),
             "Укажите тип и текст шаблона",

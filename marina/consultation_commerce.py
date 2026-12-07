@@ -110,11 +110,9 @@ def register_consultation_commerce(app):
             and rules.get("late_payment") == "review",
             "Проверьте срок расчёта и правила поздней оплаты консультации",
         )
-        row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        offer = unpack(row) if row else None
+        from .content import current_offer
+
+        offer = current_offer(g.db)
         require(
             offer and offer["id"] == rules.get("offer_template_id"),
             "Привяжите правила консультации к текущей опубликованной оферте",
@@ -135,6 +133,9 @@ def register_consultation_commerce(app):
             "Продажа консультации в MAX не согласована",
             403,
         )
+        if surface == "max":
+            offer = current_offer(g.db, "max")
+            require(offer, "Оферта MAX ещё не опубликована", 503)
         payload = {
             "intent_id": intent["id"],
             "product_id": product["id"],

@@ -500,11 +500,9 @@ def guide_quote(db, actor, p, d, now, allow_external_lava=False):
     require(not ops or not ops["data"].get("pause_sales"), "Приём новых заказов приостановлен")
     policy = policies(db, "commerce", "guide")
     require(policy, "Сначала утвердите правила покупки в админке")
-    offer_row = db.execute(
-        "SELECT * FROM objects WHERE kind='template' AND status='published' "
-        "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-    ).fetchone()
-    offer = unpack(offer_row) if offer_row else None
+    from .content import current_offer
+
+    offer = current_offer(db)
     require(
         offer and offer["id"] == policy["data"].get("offer_template_id"),
         "Привяжите правила покупки к текущей опубликованной оферте",
@@ -514,6 +512,8 @@ def guide_quote(db, actor, p, d, now, allow_external_lava=False):
         from .max_documents import variant
 
         variant(current_app, asset["body"])
+        offer = current_offer(db, "max")
+        require(offer, "Оферта MAX ещё не опубликована", 503)
     intent = idempotent(
         db,
         "guide-intent:" + actor,
@@ -1300,11 +1300,9 @@ def register_funnel(app):
                     ),
                 }
             )
-        offer_row = g.db.execute(
-            "SELECT * FROM objects WHERE kind='template' AND status='published' "
-            "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-        ).fetchone()
-        offer = unpack(offer_row) if offer_row else None
+        from .content import current_offer
+
+        offer = current_offer(g.db)
         guide_policy = policies(g.db, "commerce", "guide")
         return {
             "integrations": {

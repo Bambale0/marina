@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 from flask import g, request
 
 from . import age_months, body, object_get, protected, reason, require
-from .commerce import policies
 from .db import audit, connect, emit, insert, transaction, uid, unpack, update
 from .privacy import consent_required
 from .screening import idempotent
@@ -119,7 +118,9 @@ def register_crm(app):
     def upload_video(id):
         consent_required(g.db, g.actor["id"])
         obj = object_get(g.db, id, "video_review", g.actor["id"])
-        policy = policies(g.db, "privacy")
+        from .privacy import actor_privacy
+
+        policy = actor_privacy(g.db, g.actor["id"])
         limit = min(policy["data"].get("media_max_bytes", 0), 20 * 1024 * 1024)
         require(
             limit > 0 and policy["data"].get("retention_days", 0) > 0,

@@ -109,6 +109,21 @@ def test_max_guide_never_accepts_payment_without_approved_pdf(app, tmp_path):
         MAX_SALES_ENABLED=True,
     )
     admin, _, _, _, material, _, _ = setup_sale(app, currency="RUB", web_sales_approved=True)
+    from marina.content import current_offer
+    from tests.test_screening import publish
+
+    with connect(app.config["DATABASE"]) as db:
+        base_offer = current_offer(db)
+    publish(
+        admin,
+        "template",
+        {
+            "type": "offer",
+            "scope": "max",
+            "source_offer_id": base_offer["id"],
+            "text": "MAX fixture offer",
+        },
+    )
     with transaction(app.config["DATABASE"]) as db:
         insert(
             db,

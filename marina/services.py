@@ -203,11 +203,11 @@ def register_services(app):
     @app.post("/api/cases/<id>/media")
     @protected()
     def upload_media(id):
-        from .commerce import policies
-
         obj = object_get(g.db, id, "case", g.actor["id"])
         require(obj["status"] == "draft", "Комплект уже отправлен", 409)
-        policy = policies(g.db, "privacy")
+        from .privacy import actor_privacy
+
+        policy = actor_privacy(g.db, g.actor["id"])
         require(
             policy
             and policy["data"].get("media_max_bytes")

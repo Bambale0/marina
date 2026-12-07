@@ -46,9 +46,10 @@ def register_attachments(app):
         why = reason({"reason": request.form.get("reason", "")})
         file = request.files.get("file")
         require(file, "Выберите файл")
-        from .commerce import policies
 
-        policy = policies(g.db, "privacy")
+        from .privacy import actor_privacy
+
+        policy = actor_privacy(g.db, g.actor["id"])
         limit = 20 * 1024 * 1024
         if parent_kind == "consultation_result":
             require(policy, "Настройте политику хранения персональных результатов")

@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 from flask import g, request, Response
 from . import Problem, body, object_get, protected, reason, require
-from .commerce import policies
 from .db import audit, emit, insert, uid, update
 from .media import verify_video
 from .privacy import consent_required
@@ -249,7 +248,9 @@ def register_video_tasks(app):
             "Дождитесь задания специалиста",
             409,
         )
-        p = policies(g.db, "privacy")
+        from .privacy import actor_privacy
+
+        p = actor_privacy(g.db, g.actor["id"])
         limit = min(p["data"].get("media_max_bytes", 0), app.config["MAX_CONTENT_LENGTH"])
         require(limit > 0 and p["data"].get("retention_days", 0) > 0, "Настройте хранение видео")
         try:

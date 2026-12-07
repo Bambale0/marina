@@ -7,6 +7,20 @@ from .commerce import policies
 from .db import audit, connect, insert, unpack, update
 
 
+def actor_is_max(db, actor):
+    from .messenger import max_id
+
+    account = db.execute("SELECT telegram_id FROM accounts WHERE id=?", (actor,)).fetchone()
+    return bool(account and max_id(account["telegram_id"]) is not None)
+
+
+def actor_privacy(db, actor):
+    if actor_is_max(db, actor):
+        policy = policies(db, "privacy", "max")
+        return policy if policy and policy["data"].get("max_processing_approved") is True else None
+    return policies(db, "privacy")
+
+
 def marketing_choice(db, actor, policy):
     if not policy:
         return None
@@ -22,11 +36,8 @@ def marketing_choice(db, actor, policy):
 
 
 def marketing_allowed(db, actor):
-    from .messenger import max_id
-
-    policy = policies(db, "privacy")
-    account = db.execute("SELECT telegram_id FROM accounts WHERE id=?", (actor,)).fetchone()
-    if account and max_id(account["telegram_id"]) is not None:
+    policy = actor_privacy(db, actor)
+    if actor_is_max(db, actor):
         return bool(
             policy
             and policy["data"].get("max_processing_approved") is True
@@ -38,10 +49,9 @@ def marketing_allowed(db, actor):
 
 
 def offer_accepted(db, actor):
-    offer = db.execute(
-        "SELECT id FROM objects WHERE kind='template' AND status='published' "
-        "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-    ).fetchone()
+    from .content import actor_offer
+
+    offer = actor_offer(db, actor)
     return bool(
         offer
         and db.execute(
@@ -53,13 +63,10 @@ def offer_accepted(db, actor):
 
 
 def consent_required(db, actor, allow_offer=False):
-    from .messenger import max_id
-
-    account = db.execute("SELECT telegram_id FROM accounts WHERE id=?", (actor,)).fetchone()
-    is_max = account and max_id(account["telegram_id"]) is not None
+    is_max = actor_is_max(db, actor)
     if allow_offer and not is_max and offer_accepted(db, actor):
         return
-    p = policies(db, "privacy")
+    p = actor_privacy(db, actor)
     if is_max:
         require(
             p and p["data"].get("max_processing_approved") is True,
@@ -78,9 +85,15 @@ def consent_required(db, actor, allow_offer=False):
 
 
 def register_privacy(app):
-    def public_policy():
+    def public_policy(scope=None):
         with connect(app.config["DATABASE"]) as db:
-            p = policies(db, "privacy")
+            p = policies(db, "privacy", scope)
+        if scope == "max":
+            require(
+                p and p["data"].get("max_processing_approved") is True,
+                "Политика MAX ещё готовится",
+                404,
+            )
         require(p, "Политика обработки данных ещё готовится", 404)
         return {
             "id": p["id"],
@@ -97,10 +110,14 @@ def register_privacy(app):
 
     @app.get("/privacy")
     @app.get("/privacy/consent")
+    @app.get("/privacy/max")
+    @app.get("/privacy/max/consent")
     def public_privacy_page():
         from flask import request
 
-        p = public_policy()
+        scope = "max" if request.path.startswith("/privacy/max") else None
+        p = public_policy(scope)
+        base = "/privacy/max" if scope else "/privacy"
         consent = request.path.endswith("/consent")
         title = "Согласие на обработку персональных данных" if consent else p["title"]
         text = p["consent_text"] if consent else p["terms"]
@@ -109,36 +126,40 @@ def register_privacy(app):
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>{{ title }}</title><link rel="stylesheet" href="/static/style.css">'
             '</head><body><main><h1>{{ title }}</h1><article class="readable">{{ text }}</article>'
-            '<p><a href="/privacy">Политика</a> · '
-            '<a href="/privacy/consent">Отдельное согласие</a></p></main></body></html>',
+            '<p><a href="{{ base }}">Политика</a> · '
+            '<a href="{{ base }}/consent">Отдельное согласие</a></p></main></body></html>',
             title=title,
             text=text,
+            base=base,
         )
 
     @app.get("/offer")
+    @app.get("/offer/max")
     def public_offer_page():
+        from flask import request
+        from .content import current_offer
+
+        scope = "max" if request.path.endswith("/max") else None
         with connect(app.config["DATABASE"]) as db:
-            row = db.execute(
-                "SELECT data FROM objects WHERE kind='template' AND status='published' "
-                "AND json_extract(data,'$.type')='offer' ORDER BY updated DESC,rowid DESC LIMIT 1"
-            ).fetchone()
-        require(row, "Оферта ещё готовится", 404)
-        data = json.loads(row["data"])
+            offer = current_offer(db, scope)
+        require(offer, "Оферта ещё готовится", 404)
+        data = offer["data"]
         return render_template_string(
             '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
             '<title>{{ title }}</title><link rel="stylesheet" href="/static/style.css">'
             '</head><body><main><h1>{{ title }}</h1><article class="readable">{{ text }}</article>'
-            '<p><a href="/privacy">Политика обработки данных</a></p></main></body></html>',
+            '<p><a href="{{ privacy }}">Политика обработки данных</a></p></main></body></html>',
             title=data["title"],
             text=data["text"],
+            privacy="/privacy/max" if scope else "/privacy",
         )
 
     @app.post("/api/marketing-consents")
     @protected()
     def marketing_consent():
         d = body()
-        p = policies(g.db, "privacy")
+        p = actor_privacy(g.db, g.actor["id"])
         require(type(d.get("accepted")) is bool, "Выберите, получать ли предложения")
         require(p and d.get("policy_id") == p["id"], "Откройте актуальные условия")
         obj = insert(
@@ -189,7 +210,7 @@ def register_privacy(app):
         obj = insert(
             g.db, "data_request", {"type": "withdrawal"}, g.now, g.actor["id"], status="requested"
         )
-        p = policies(g.db, "privacy")
+        p = actor_privacy(g.db, g.actor["id"])
         insert(
             g.db,
             "marketing_consent",
@@ -273,7 +294,7 @@ def register_privacy(app):
     @app.get("/api/privacy")
     @protected()
     def privacy():
-        p = policies(g.db, "privacy")
+        p = actor_privacy(g.db, g.actor["id"])
         accepted = bool(
             p
             and g.db.execute(
@@ -293,13 +314,13 @@ def register_privacy(app):
         from .messenger import max_id
 
         if max_id(g.actor["telegram_id"]) is not None:
-            policy = policies(g.db, "privacy")
+            policy = actor_privacy(g.db, g.actor["id"])
             require(
                 policy and policy["data"].get("max_processing_approved") is True,
                 "Условия обработки данных для MAX ещё не опубликованы",
                 403,
             )
-        p = policies(g.db, "privacy")
+        p = actor_privacy(g.db, g.actor["id"])
         require(
             p and d.get("policy_id") == p["id"] and d.get("accepted") is True,
             "Подтвердите актуальную редакцию условий",
