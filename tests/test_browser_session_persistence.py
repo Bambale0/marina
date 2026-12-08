@@ -50,9 +50,22 @@ def test_browser_closed_tab_keeps_session_and_logout_clears_it(browser_server):
         page.close()
 
         restored = context.new_page()
+        restored.add_init_script("""\
+            window.marinaBootEvents = [];
+            document.addEventListener('DOMContentLoaded', () => window.marinaBootEvents.push('dom-ready'));
+            const originalFetch = window.fetch;
+            window.fetch = (...args) => {
+                if (args[0] === '/api/me') window.marinaBootEvents.push('profile-request');
+                return originalFetch(...args);
+            };
+        """)
         with restored.expect_response(lambda r: r.url == base + "/api/me") as response:
             restored.goto(base + "/admin")
         assert response.value.status == 200
+        assert restored.evaluate("window.marinaBootEvents.slice(0, 2)") == [
+            "dom-ready",
+            "profile-request",
+        ]
         restored.get_by_role("heading", name="Трипваер", exact=True).wait_for()
         assert restored.get_by_role("button", name="Войти", exact=True).count() == 0
         assert restored.evaluate('localStorage.getItem("marina-token")') == token
