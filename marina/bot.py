@@ -208,6 +208,8 @@ class Bot:
         return {"inline_keyboard": rows}
 
     def send(self, text, buttons=None):
+        if buttons == MENU and max_id(self.chat) is not None:
+            buttons = [("Пройти нейро-скрининг", "welcome", {}), *buttons]
         if buttons:
             from .scope import action_service, service_enabled
 
@@ -1288,6 +1290,23 @@ class Bot:
                     [("💬 Открыть диалог", "url", {"url": link})],
                 )
             else:
+                if is_max:
+                    from .max_transport import MaxTransport
+
+                    specialist_id = self.app.config.get("MAX_SPECIALIST_ID", 0)
+                    if type(specialist_id) is int and specialist_id in self.app.config.get(
+                        "MAX_ADMIN_IDS", set()
+                    ):
+                        with connect(self.app.config["DATABASE"]) as db:
+                            specialist = db.execute(
+                                "SELECT name FROM accounts WHERE telegram_id=? AND role='admin' AND blocked=0",
+                                ("max:" + str(specialist_id),),
+                            ).fetchone()
+                        if specialist and specialist["name"]:
+                            MaxTransport(self.app).send_specialist_contact(
+                                max_id(self.chat), specialist_id, specialist["name"]
+                            )
+                            return
                 self.send(
                     "Контакт специалиста пока не опубликован.",
                     [("В меню", "menu", {})],

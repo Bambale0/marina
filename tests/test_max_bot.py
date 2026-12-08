@@ -67,7 +67,8 @@ def test_private_menu_and_duplicate_and_identity_isolation(app):
     assert method == "POST"
     assert url.endswith("/messages?user_id=1")
     assert headers["Authorization"] == "fixture-max-token"
-    assert len(body["attachments"][0]["payload"]["buttons"]) == 4
+    assert len(body["attachments"][0]["payload"]["buttons"]) == 5
+    assert body["attachments"][0]["payload"]["buttons"][0][0]["text"] == "Пройти нейро-скрининг"
     with connect(app.config["DATABASE"]) as db:
         accounts = db.execute("SELECT * FROM accounts").fetchall()
         assert len(accounts) == 2
@@ -476,3 +477,17 @@ def test_max_privacy_prompt_is_single_message_and_deduplicated(app, monkeypatch)
         == 200
     )
     assert Bot(app, user, user["id"], "fourth").privacy_gate("funnel_age", choice) is True
+
+
+def test_max_specialist_contact_uses_configured_verified_account(app):
+    from marina.bot import Bot
+
+    calls = configure(app)
+    app.config["MAX_SPECIALIST_ID"] = 99
+    Bot(app, {"id": "max:99", "first_name": "Марина"}, "max:99", "specialist")
+    bot = Bot(app, {"id": "max:42"}, "max:42", "customer")
+    bot.action("contact_specialist", {})
+    body = calls[-1][2]
+    assert body["format"] == "html"
+    assert '<a href="max://user/99">Марина</a>' in body["text"]
+    assert calls[-1][1].endswith("/messages?user_id=42")

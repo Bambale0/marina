@@ -174,6 +174,7 @@ def create_app(config=None):
         MAX_CA_FILE=os.getenv("MAX_CA_FILE", ""),
         MAX_WEBHOOK_SECRET=os.getenv("MAX_WEBHOOK_SECRET", ""),
         MAX_ADMIN_IDS={int(v) for v in os.getenv("MAX_ADMIN_IDS", "").split(",") if v},
+        MAX_SPECIALIST_ID=int(os.getenv("MAX_SPECIALIST_ID") or "0"),
         MAX_SALES_ENABLED=os.getenv("MAX_SALES_ENABLED") == "1",
         MAX_BOT_USERNAME=os.getenv("MAX_BOT_USERNAME", ""),
         MAX_MEDIA_HOST_SUFFIXES=tuple(
