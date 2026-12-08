@@ -67,7 +67,8 @@ def test_private_menu_and_duplicate_and_identity_isolation(app):
     assert method == "POST"
     assert url.endswith("/messages?user_id=1")
     assert headers["Authorization"] == "fixture-max-token"
-    assert len(body["attachments"][0]["payload"]["buttons"]) == 4
+    assert len(body["attachments"][0]["payload"]["buttons"]) == 5
+    assert body["attachments"][0]["payload"]["buttons"][0][0]["text"] == "Пройти нейро-скрининг"
     with connect(app.config["DATABASE"]) as db:
         accounts = db.execute("SELECT * FROM accounts").fetchall()
         assert len(accounts) == 2
@@ -412,3 +413,81 @@ def test_max_outgoing_copy_rewrites_platform_links_and_keeps_bank_url(app):
         "https://fixture.test/bot/max",
     ]
     assert data["text"].startswith("Напишите в Telegram")
+
+
+def test_max_privacy_prompt_is_single_message_and_deduplicated(app, monkeypatch):
+    from marina.bot import Bot
+    from tests.test_screening import publish
+
+    calls = configure(app)
+    app.config["PUBLIC_URL"] = "https://marina.example.test"
+    policy = publish(
+        login(app),
+        "policy",
+        {
+            "type": "privacy",
+            "scope": "max",
+            "terms": "MAX policy fixture",
+            "consent_text": "MAX consent fixture",
+            "media_max_bytes": 1000000,
+            "retention_days": 30,
+            "require_representative_confirmation": True,
+            "max_processing_approved": True,
+            "require_marketing_consent": True,
+            "marketing_consent_text": "MAX marketing fixture",
+        },
+    )
+
+    def no_file(*args, **kwargs):
+        raise AssertionError("MAX privacy must not upload duplicate files")
+
+    monkeypatch.setattr("marina.bot.send_file", no_file)
+    user = {"id": "max:42", "first_name": "Fixture"}
+    choice = {"entry_id": "entry", "age_group": "3-4"}
+    bot = Bot(app, user, user["id"], "first")
+    assert bot.privacy_gate("funnel_age", choice) is False
+    assert Bot(app, user, user["id"], "second").privacy_gate("funnel_age", choice) is False
+    messages = [c[2] for c in calls if "/messages?" in c[1]]
+    assert len(messages) == 1
+    buttons = messages[0]["attachments"][0]["payload"]["buttons"]
+    assert {b["url"] for row in buttons for b in row if b["type"] == "link"} == {
+        "https://marina.example.test/privacy/max",
+        "https://marina.example.test/privacy/max/consent",
+    }
+    assert bot.client.get("/api/privacy").json["accepted"] is False
+    # Different continuation is not suppressed, and a real acceptance remains mandatory.
+    assert (
+        Bot(app, user, user["id"], "third").privacy_gate(
+            "funnel_age", {**choice, "age_group": "7-9"}
+        )
+        is False
+    )
+    assert len([c for c in calls if "/messages?" in c[1]]) == 2
+    assert (
+        bot.client.post(
+            "/api/consents",
+            json={"policy_id": policy["id"], "accepted": True, "representative_confirmed": True},
+        ).status_code
+        == 200
+    )
+    assert (
+        bot.client.post(
+            "/api/marketing-consents", json={"policy_id": policy["id"], "accepted": False}
+        ).status_code
+        == 200
+    )
+    assert Bot(app, user, user["id"], "fourth").privacy_gate("funnel_age", choice) is True
+
+
+def test_max_specialist_contact_uses_configured_verified_account(app):
+    from marina.bot import Bot
+
+    calls = configure(app)
+    app.config["MAX_SPECIALIST_ID"] = 99
+    Bot(app, {"id": "max:99", "first_name": "Марина"}, "max:99", "specialist")
+    bot = Bot(app, {"id": "max:42"}, "max:42", "customer")
+    bot.action("contact_specialist", {})
+    body = calls[-1][2]
+    assert body["format"] == "html"
+    assert '<a href="max://user/99">Марина</a>' in body["text"]
+    assert calls[-1][1].endswith("/messages?user_id=42")

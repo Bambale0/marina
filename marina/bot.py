@@ -208,6 +208,8 @@ class Bot:
         return {"inline_keyboard": rows}
 
     def send(self, text, buttons=None):
+        if buttons == MENU and max_id(self.chat) is not None:
+            buttons = [("Пройти нейро-скрининг", "welcome", {}), *buttons]
         if buttons:
             from .scope import action_service, service_enabled
 
@@ -760,6 +762,8 @@ class Bot:
     def privacy_gate(self, next_action="profiles", choice=None):
         privacy = self.api("/privacy")
         if privacy["accepted"]:
+            if self.state["data"].get("max_privacy_prompt"):
+                self.state_set(max_privacy_prompt=None)
             return not self.marketing_prompt(privacy, next_action, choice)
         offer_response = self.client.get("/api/offer")
         offer = offer_response.get_json() if offer_response.status_code == 200 else None
@@ -779,6 +783,45 @@ class Bot:
             )
         else:
             policy = privacy["policy"]["data"]
+            if max_id(self.chat) is not None and policy.get("consent_text"):
+                base = str(self.app.config.get("PUBLIC_URL", "")).rstrip("/")
+                url = urlparse(base)
+                if (
+                    url.scheme == "https"
+                    and url.hostname
+                    and not (url.username or url.password or url.path or url.query or url.fragment)
+                ):
+                    continuation = {
+                        "id": privacy["policy"]["id"],
+                        "next_action": next_action,
+                        "choice": choice,
+                    }
+                    key = hashlib.sha256(
+                        json.dumps(
+                            [continuation, privacy["policy"]["revision"]],
+                            ensure_ascii=False,
+                            sort_keys=True,
+                        ).encode()
+                    ).hexdigest()
+                    previous = self.state["data"].get("max_privacy_prompt") or {}
+                    if previous.get("key") == key and 0 <= self.now - previous.get("at", 0) < 30:
+                        return False
+                    self.send(
+                        "Прочитайте политику и отдельное согласие по ссылкам ниже. "
+                        "Подтверждаю, что я совершеннолетний участник или законный представитель ребёнка, "
+                        "и даю согласие на обработку данных в указанном объёме.",
+                        [
+                            ("Политика конфиденциальности", "url", {"url": base + "/privacy/max"}),
+                            (
+                                "Согласие на обработку данных",
+                                "url",
+                                {"url": base + "/privacy/max/consent"},
+                            ),
+                            ("Даю согласие на обработку данных", "consent", continuation),
+                        ],
+                    )
+                    self.state_set(max_privacy_prompt={"key": key, "at": self.now})
+                    return False
             if policy.get("consent_text"):
                 send_file(
                     self.app,
@@ -1247,6 +1290,23 @@ class Bot:
                     [("💬 Открыть диалог", "url", {"url": link})],
                 )
             else:
+                if is_max:
+                    from .max_transport import MaxTransport
+
+                    specialist_id = self.app.config.get("MAX_SPECIALIST_ID", 0)
+                    if type(specialist_id) is int and specialist_id in self.app.config.get(
+                        "MAX_ADMIN_IDS", set()
+                    ):
+                        with connect(self.app.config["DATABASE"]) as db:
+                            specialist = db.execute(
+                                "SELECT name FROM accounts WHERE telegram_id=? AND role='admin' AND blocked=0",
+                                ("max:" + str(specialist_id),),
+                            ).fetchone()
+                        if specialist and specialist["name"]:
+                            MaxTransport(self.app).send_specialist_contact(
+                                max_id(self.chat), specialist_id, specialist["name"]
+                            )
+                            return
                 self.send(
                     "Контакт специалиста пока не опубликован.",
                     [("В меню", "menu", {})],

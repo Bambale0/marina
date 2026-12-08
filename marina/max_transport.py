@@ -125,6 +125,23 @@ class MaxTransport:
         require(isinstance(message, dict), "Неполный ответ MAX", 503)
         return message
 
+    def send_specialist_contact(self, user_id, specialist_id, name):
+        from html import escape
+
+        require(type(user_id) is int and 0 < user_id < 2**63, "Неверный пользователь MAX")
+        require(type(specialist_id) is int and 0 < specialist_id < 2**63, "Неверный специалист MAX")
+        require(isinstance(name, str) and 0 < len(name) <= 120, "Неверное имя специалиста")
+        result = self._post(
+            "/messages",
+            {
+                "text": f'Напишите специалисту: <a href="max://user/{specialist_id}">{escape(name)}</a>',
+                "format": "html",
+            },
+            {"user_id": user_id},
+        )
+        require(isinstance(result.get("message"), dict), "Неполный ответ MAX", 503)
+        return result["message"]
+
     def create_upload(self, kind):
         require(kind in ("file", "video", "audio", "image"), "Неверный тип вложения")
         return self._post("/uploads", None, {"type": kind})
