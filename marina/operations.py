@@ -504,10 +504,14 @@ def work_once(app, send=None):
         elif event["event"] == "refund.create":
             from .refunds import refund_external
 
-            require(not uncertain, "Требуется сверка незавершённого возврата")
             with connect(path) as db:
                 refund = object_get(db, event["object_id"], "refund")
-            result = refund_external(app, refund)
+            if refund["status"] == "confirmed":
+                result = True
+            else:
+                result = refund_external(
+                    app, refund, allow_cancel=not uncertain and refund["status"] == "queued"
+                )
         elif event["event"] == "payment.process":
             from .commerce import process_payment_event
 
@@ -598,40 +602,47 @@ def work_once(app, send=None):
                 if refund["status"] == "confirmed" or (outcome == "sent" and result is True)
                 else "failed"
             )
-            if refund["status"] != "confirmed":
-                update(db, refund, now, status="confirmed" if state == "sent" else "uncertain")
-            if state == "sent":
-                order = object_get(db, refund["data"]["order_id"], "order")
-                if refund["data"]["source_status"] == "confirmed":
-                    for row in db.execute(
-                        "SELECT object_id FROM fulfillments WHERE order_id=?", (order["id"],)
-                    ).fetchall():
-                        obj = object_get(db, row["object_id"])
-                        if obj["kind"] == "right":
-                            revoked = update(db, obj, now, status="revoked")
-                            audit(
-                                db,
-                                "provider:stars",
-                                "right.refund",
-                                revoked,
-                                now,
-                                "Подтверждён полный возврат исходной оплаты",
-                                obj["revision"],
-                            )
-                    update(db, order, now, {**order["data"], "refund_id": refund["id"]}, "refunded")
+            if refund["data"]["provider"] == "tbank" and state == "sent":
+                from .refunds import confirm_tbank_refund
+
+                confirm_tbank_refund(db, refund, now)
             else:
-                insert(
-                    db,
-                    "reconciliation",
-                    {
-                        "issue": "refund_uncertain",
-                        "refund_id": refund["id"],
-                        "order_id": refund["data"]["order_id"],
-                    },
-                    now,
-                    refund["owner"],
-                    status="open",
-                )
+                if refund["status"] != "confirmed":
+                    update(db, refund, now, status="confirmed" if state == "sent" else "uncertain")
+                if state == "sent":
+                    order = object_get(db, refund["data"]["order_id"], "order")
+                    if refund["data"]["source_status"] == "confirmed":
+                        for row in db.execute(
+                            "SELECT object_id FROM fulfillments WHERE order_id=?", (order["id"],)
+                        ).fetchall():
+                            obj = object_get(db, row["object_id"])
+                            if obj["kind"] == "right":
+                                revoked = update(db, obj, now, status="revoked")
+                                audit(
+                                    db,
+                                    "provider:stars",
+                                    "right.refund",
+                                    revoked,
+                                    now,
+                                    "Подтверждён полный возврат исходной оплаты",
+                                    obj["revision"],
+                                )
+                        update(
+                            db, order, now, {**order["data"], "refund_id": refund["id"]}, "refunded"
+                        )
+                else:
+                    insert(
+                        db,
+                        "reconciliation",
+                        {
+                            "issue": "refund_uncertain",
+                            "refund_id": refund["id"],
+                            "order_id": refund["data"]["order_id"],
+                        },
+                        now,
+                        refund["owner"],
+                        status="open",
+                    )
         elif event["event"] == "ai.generate":
             job = object_get(db, event["object_id"], "ai_job")
             report = object_get(db, job["data"]["report_id"], "report")
