@@ -1173,7 +1173,7 @@ async function clientCard(o) {
   }
   main(card);
 }
-safe(async () => {
+async function bootstrap() {
   const webapp = window.Telegram?.WebApp;
   if (webapp?.initData && token) {
     // This client hint only discards a cached token; the server verifies login.
@@ -1201,11 +1201,12 @@ safe(async () => {
     webapp.expand();
   }
   if (token) {
+    localStorage.setItem("marina-token", token);
+    sessionStorage.removeItem("marina-token");
     await refresh();
-    await initialPage();
+    return initialPage();
   }
-});
-if (!token) {
+
   const code = field("Одноразовый код из команды /login в боте");
   $("#main").append(
     el(
@@ -1222,6 +1223,9 @@ if (!token) {
     ),
   );
 }
+
+// The deferred admin bundle must be ready before a restored session renders.
+document.addEventListener("DOMContentLoaded", () => safe(bootstrap), { once: true });
 
 async function privacyGate() {
   const data = await api("/privacy");
@@ -1302,9 +1306,4 @@ async function dataPage() {
       ),
     ),
   );
-}
-
-if (token) {
-  localStorage.setItem("marina-token", token);
-  sessionStorage.removeItem("marina-token");
 }
