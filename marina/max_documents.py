@@ -81,9 +81,15 @@ def register_max_documents(app):
 
         require(app.config.get("MAX_BOT_ENABLED"), "MAX не настроен", 503)
         key = "max_group_url" if request.path.endswith("/group") else "max_specialist_contact_url"
+        from .messenger import max_specialist, max_username
+
         with connect(app.config["DATABASE"]) as db:
             ops = policies(db, "operations")
-        value = ops["data"].get(key) if ops else None
+            value = ops["data"].get(key) if ops else None
+            if key == "max_specialist_contact_url" and not value:
+                username = max_username(app)
+                if username and max_specialist(app, db):
+                    value = f"https://max.ru/{username}?start=contact_specialist"
         require(isinstance(value, str) and value, "Ссылка MAX ещё не опубликована", 503)
         try:
             url = urlsplit(value)

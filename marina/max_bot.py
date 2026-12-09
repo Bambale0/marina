@@ -36,7 +36,11 @@ def normalize(update):
         identifier = update.get("timestamp")
         if type(identifier) is not int:
             return None
-        text, attachments, callback = "/start", [], None
+        text, attachments, callback = (
+            "/contact" if update.get("payload") == "contact_specialist" else "/start",
+            [],
+            None,
+        )
     else:
         message = update.get("message")
         if not isinstance(message, dict):

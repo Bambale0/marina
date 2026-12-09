@@ -48,6 +48,20 @@ def contact_link(route):
     return "tg://user?id=" + str(route) if type(route) is int and route > 0 else None
 
 
+def max_specialist(app, db):
+    value = app.config.get("MAX_SPECIALIST_ID", 0)
+    if type(value) is not int or not 0 < value < 2**63:
+        return None
+    route = max_route(value)
+    if not is_admin_route(app, route):
+        return None
+    row = db.execute(
+        "SELECT name FROM accounts WHERE telegram_id=? AND role='admin' AND blocked=0",
+        (route,),
+    ).fetchone()
+    return (value, row["name"]) if row and row["name"] else None
+
+
 def max_username(app):
     value = str(app.config.get("MAX_BOT_USERNAME", "")).strip().removeprefix("@")
     return value if re.fullmatch(r"[a-zA-Z0-9_]{3,64}", value) else None
