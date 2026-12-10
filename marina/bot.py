@@ -1293,20 +1293,15 @@ class Bot:
                 if is_max:
                     from .max_transport import MaxTransport
 
-                    specialist_id = self.app.config.get("MAX_SPECIALIST_ID", 0)
-                    if type(specialist_id) is int and specialist_id in self.app.config.get(
-                        "MAX_ADMIN_IDS", set()
-                    ):
-                        with connect(self.app.config["DATABASE"]) as db:
-                            specialist = db.execute(
-                                "SELECT name FROM accounts WHERE telegram_id=? AND role='admin' AND blocked=0",
-                                ("max:" + str(specialist_id),),
-                            ).fetchone()
-                        if specialist and specialist["name"]:
-                            MaxTransport(self.app).send_specialist_contact(
-                                max_id(self.chat), specialist_id, specialist["name"]
-                            )
-                            return
+                    from .messenger import max_specialist
+
+                    with connect(self.app.config["DATABASE"]) as db:
+                        specialist = max_specialist(self.app, db)
+                    if specialist:
+                        MaxTransport(self.app).send_specialist_contact(
+                            max_id(self.chat), *specialist
+                        )
+                        return
                 self.send(
                     "Контакт специалиста пока не опубликован.",
                     [("В меню", "menu", {})],
@@ -2693,6 +2688,8 @@ class Bot:
             self.cancel_admin_prompt()
         if text == "/offer":
             return self.action("offer", {})
+        if text == "/contact" and max_id(self.chat) is not None:
+            return self.action("contact_specialist", {})
         if text.startswith("/start"):
             return self.action("welcome", {})
         if text == "/video":

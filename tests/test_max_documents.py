@@ -124,3 +124,35 @@ def test_delivery_sends_original_to_telegram_and_approved_copy_to_max(app, tmp_p
     send_file(app, "max:1", "guide.pdf", original, "application/pdf")
     assert telegram_calls[0][2] == original
     assert max_calls == [edited]
+
+
+def test_max_contact_pdf_falls_back_to_verified_bot_and_specialist(app):
+    from marina.bot import Bot
+    from tests.test_max_bot import configure, post, work
+
+    calls = configure(app)
+    app.config.update(MAX_BOT_USERNAME="fixture_bot", MAX_SPECIALIST_ID=99)
+    client = app.test_client()
+    assert client.get("/bot/max/contact").status_code == 503
+    Bot(app, {"id": "max:99", "first_name": "Марина"}, "max:99", "specialist")
+    response = client.get("/bot/max/contact")
+    assert response.status_code == 302
+    assert response.location == "https://max.ru/fixture_bot?start=contact_specialist"
+    assert response.headers["Cache-Control"] == "no-store"
+    update = {
+        "update_type": "bot_started",
+        "timestamp": 1800000000000,
+        "user": {"user_id": 42, "first_name": "Fixture", "is_bot": False},
+        "payload": "contact_specialist",
+    }
+    assert post(app, update).status_code == 200
+    assert post(app, update).status_code == 200
+    assert work(app) == 1
+    assert work(app) == 0
+    messages = [c[2] for c in calls if "/messages?" in c[1]]
+    assert len(messages) == 1
+    assert messages[0]["format"] == "html"
+    assert '<a href="max://user/99">Марина</a>' in messages[0]["text"]
+    with transaction(app.config["DATABASE"]) as db:
+        db.execute("UPDATE accounts SET blocked=1 WHERE telegram_id='max:99'")
+    assert client.get("/bot/max/contact").status_code == 503
