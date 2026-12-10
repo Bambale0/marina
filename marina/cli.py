@@ -41,7 +41,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["init", "worker", "poll", "backup", "verify", "max-subscribe", "max-status", "max-worker"],
+        choices=[
+            "init",
+            "worker",
+            "poll",
+            "backup",
+            "verify",
+            "max-subscribe",
+            "max-status",
+            "max-worker",
+        ],
     )
     parser.add_argument("--path")
     parser.add_argument("--once", action="store_true")

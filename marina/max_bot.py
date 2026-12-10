@@ -193,7 +193,9 @@ def work_once(app):
                 "WHERE status='processing' AND leased_until<=?" + exclusion,
                 (now, *active),
             )
-            db.execute("DELETE FROM max_inbox WHERE status='done' AND created<?", (now - 7 * 86400,))
+            db.execute(
+                "DELETE FROM max_inbox WHERE status='done' AND created<?", (now - 7 * 86400,)
+            )
             row = db.execute(
                 "SELECT * FROM max_inbox WHERE status='pending' AND NOT EXISTS "
                 "(SELECT 1 FROM max_inbox AS active WHERE active.route=max_inbox.route "
