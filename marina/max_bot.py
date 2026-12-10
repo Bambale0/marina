@@ -1,4 +1,4 @@
-"""Authenticated MAX webhook and durable, single-consumer inbox.
+"""Authenticated MAX webhook and durable, route-serialized inbox.
 
 Acknowledge only after storage. Do not replay ambiguous business effects after a
 crash; mark for review instead. Never log client data or upstream exceptions.
@@ -6,6 +6,9 @@ crash; mark for review instead. Never log client data or upstream exceptions.
 
 import hashlib
 import json
+import threading
+import time
+from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 
 from flask import request
 
@@ -169,44 +172,93 @@ def dispatch(app, key, event):
         bot.send(error.message, [("В меню", "menu", {})])
 
 
+# A single dedicated service owns these claims. The DB transaction also
+# serializes claims across threads; do not expire a live local claim.
+_claim_lock = threading.Lock()
+_active_claims = set()
+
+
 def work_once(app):
     if not enabled(app):
         return 0
     now = int(app.config["CLOCK"]())
     path = app.config["DATABASE"]
-    with transaction(path) as db:
-        # A crashed worker may have committed business state. Do not run twice.
-        db.execute(
-            "UPDATE max_inbox SET status='uncertain',payload=NULL "
-            "WHERE status='processing' AND leased_until<=?",
-            (now,),
-        )
-        db.execute("DELETE FROM max_inbox WHERE status='done' AND created<?", (now - 7 * 86400,))
-        row = db.execute(
-            "SELECT * FROM max_inbox WHERE status='pending' AND NOT EXISTS "
-            "(SELECT 1 FROM max_inbox AS active WHERE active.route=max_inbox.route "
-            "AND active.status='processing') ORDER BY created,rowid LIMIT 1"
-        ).fetchone()
-        if not row:
-            return 0
-        db.execute(
-            "UPDATE max_inbox SET status='processing',leased_until=? WHERE id=?",
-            (now + 600, row["id"]),
-        )
+    with _claim_lock:
+        with transaction(path) as db:
+            active = [key for database, key in _active_claims if database == path]
+            # Never expire an in-flight local operation even if it exceeds the lease.
+            exclusion = " AND id NOT IN (" + ",".join("?" for _ in active) + ")" if active else ""
+            db.execute(
+                "UPDATE max_inbox SET status='uncertain',payload=NULL "
+                "WHERE status='processing' AND leased_until<=?" + exclusion,
+                (now, *active),
+            )
+            db.execute(
+                "DELETE FROM max_inbox WHERE status='done' AND created<?", (now - 7 * 86400,)
+            )
+            row = db.execute(
+                "SELECT * FROM max_inbox WHERE status='pending' AND NOT EXISTS "
+                "(SELECT 1 FROM max_inbox AS active WHERE active.route=max_inbox.route "
+                "AND active.status='processing') ORDER BY created,rowid LIMIT 1"
+            ).fetchone()
+            if not row:
+                return 0
+            db.execute(
+                "UPDATE max_inbox SET status='processing',leased_until=? WHERE id=?",
+                (now + 600, row["id"]),
+            )
+        _active_claims.add((path, row["id"]))
+    started = time.monotonic()
+    status = "uncertain"
     try:
-        dispatch(app, row["id"], json.loads(row["payload"]))
-        status = "done"
-    except Exception:
-        status = "uncertain"
-        # No client payload, upstream exception or credential in logs.
-        print("MAX inbox event needs reconciliation", flush=True)
-    with transaction(path) as db:
-        db.execute(
-            "UPDATE max_inbox SET status=?,payload=NULL,leased_until=NULL,route=? "
-            "WHERE id=? AND status='processing' AND leased_until=?",
-            (status, "" if status == "done" else row["route"], row["id"], now + 600),
+        try:
+            dispatch(app, row["id"], json.loads(row["payload"]))
+            status = "done"
+        except Exception:
+            # No client payload, upstream exception or credential in logs.
+            print("MAX inbox event needs reconciliation", flush=True)
+        with transaction(path) as db:
+            db.execute(
+                "UPDATE max_inbox SET status=?,payload=NULL,leased_until=NULL,route=? "
+                "WHERE id=? AND status='processing' AND leased_until=?",
+                (status, "" if status == "done" else row["route"], row["id"], now + 600),
+            )
+    finally:
+        with _claim_lock:
+            _active_claims.discard((path, row["id"]))
+        print(
+            json.dumps(
+                {
+                    "event": "max_inbox_processed",
+                    "status": status,
+                    "queue_wait_ms": max(0, now - row["created"]) * 1000,
+                    "processing_ms": round((time.monotonic() - started) * 1000),
+                }
+            ),
+            flush=True,
         )
     return 1
+
+
+def run_worker(app, once=False):
+    if once:
+        return work_once(app)
+    stop = threading.Event()
+
+    def loop():
+        while not stop.is_set():
+            if not work_once(app):
+                stop.wait(0.25)
+
+    # Bounded parallelism across routes only. SQLite claims remain atomic.
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="max") as pool:
+        futures = [pool.submit(loop) for _ in range(2)]
+        try:
+            done, _ = wait(futures, return_when=FIRST_EXCEPTION)
+            for future in done:
+                future.result()
+        finally:
+            stop.set()
 
 
 def subscription_status(app, subscribe=False):

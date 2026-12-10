@@ -30,7 +30,7 @@ avoids a destructive migration; renaming the legacy field is a separate project.
   `MAX_BOT_USERNAME`, `MAX_ADMIN_IDS` (numeric IDs from /id).
 - Keep `MAX_BOT_ENABLED=0` and `MAX_SALES_ENABLED=0` until the release is approved.
   After deploying a verified build, set MAX_BOT_ENABLED=1 and restart the web and
-  worker through the existing runbook. Leave Telegram polling unchanged.
+  dedicated MAX worker through the existing runbook. Leave Telegram polling unchanged.
 - Have the specialist approve and publish a new privacy-policy revision covering MAX,
   with `max_processing_approved: true`, separate consent text, marketing text,
   and explicit marketing choice. No clinical or legal text is fabricated in code.
@@ -120,3 +120,23 @@ source versions; do not copy approval metadata or approve on the specialist's
 behalf. Do not mark PDF variants approved before reviewing the edited pages and
 their link destinations. Keep MAX_BOT_ENABLED=0 until deployment and approval
 gates are satisfied; MAX_SALES_ENABLED is the separate operator feature flag.
+
+## Dedicated MAX worker (latency fix)
+
+The deploy script installs and enables marina-max-worker.service and stops the
+previous consumer before switching releases. The ordinary worker handles outbox
+and deadlines only. Use one systemd MAX service; two threads claim events
+atomically, with at most one processing event per route. Never start a second
+manual consumer alongside it. Pending rows survive a restart; ambiguous expired
+claims are still marked uncertain, not replayed. A live local claim is not
+expired even after its lease deadline.
+
+Inspect journalctl -u marina-max-worker for JSON max_inbox_processed records
+(queue_wait_ms, processing_ms, status) and max_api_request records (duration_ms,
+method, status). No client content, token, or route is logged. Aggregate these
+records into latency percentiles in the monitoring system. The callback ACK uses
+a shorter timeout; no new retries or changes to payment semantics are introduced.
+TLS contexts are reused until the CA file timestamp changes; HTTP connections
+are not pooled in this change. Check both workers, health and actual MAX buttons
+after deployment. Rollback must restore the previous worker units and stop the
+new MAX worker if the older release consumed MAX inside its ordinary worker.
