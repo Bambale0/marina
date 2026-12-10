@@ -263,3 +263,11 @@ flows are implemented behind disabled-by-default flags. See [MAX runbook](max-ru
 No actual MAX account, token, live webhook or payment has been verified; full
 production acceptance remains gated on a reviewed privacy policy, published MAX
 links, approved sales and live end-to-end checks.
+
+
+## 10.12.2026 — MAX latency correction candidate
+
+The regression on develop reproduced the ordinary worker executing MAX after
+outbox (tick, outbox, MAX). Separate systemd consumer, route-serialized bounded
+concurrency, timing logs and shorter callback ACK are proposed. Actual test
+results and production acceptance are recorded on the PR; not a deployed fix.

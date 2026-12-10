@@ -5,6 +5,8 @@ import hmac
 import json
 import os
 import ssl
+import time
+from functools import lru_cache
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from urllib.error import HTTPError, URLError
@@ -22,6 +24,14 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+@lru_cache(maxsize=8)
+def _max_tls_context(cafile, revision):
+    context = ssl.create_default_context()
+    if cafile:
+        context.load_verify_locations(cafile=cafile)
+    return context
+
+
 def remote(app, method, url, data=None, headers=None, timeout=8):
     if app.config.get("HTTP_TRANSPORT"):
         return app.config["HTTP_TRANSPORT"](method, url, data, headers or {})
@@ -32,16 +42,20 @@ def remote(app, method, url, data=None, headers=None, timeout=8):
         headers={"Content-Type": "application/json", **(headers or {})},
     )
     is_max = url.startswith("https://platform-api2.max.ru/")
+    started = time.monotonic()
+    outcome = "error"
     try:
         if is_max:
-            context = ssl.create_default_context()
-            if app.config.get("MAX_CA_FILE"):
-                context.load_verify_locations(cafile=app.config["MAX_CA_FILE"])
+            cafile = app.config.get("MAX_CA_FILE") or ""
+            revision = os.stat(cafile).st_mtime_ns if cafile else None
+            context = _max_tls_context(cafile, revision)
             opener = build_opener(_NoRedirect(), HTTPSHandler(context=context)).open
         else:
             opener = urlopen
         with opener(req, timeout=timeout) as response:
-            return json.load(response)
+            result = json.load(response)
+            outcome = "ok"
+            return result
     except HTTPError as error:
         if is_max:
             try:
@@ -54,6 +68,19 @@ def remote(app, method, url, data=None, headers=None, timeout=8):
     except (URLError, TimeoutError, ValueError, OSError) as error:
         # Includes neither URL with bot token nor upstream response body.
         raise Problem("Внешний сервис недоступен; операция сохранена для проверки", 503) from error
+    finally:
+        if is_max:
+            print(
+                json.dumps(
+                    {
+                        "event": "max_api_request",
+                        "method": method,
+                        "status": outcome,
+                        "duration_ms": round((time.monotonic() - started) * 1000),
+                    }
+                ),
+                flush=True,
+            )
 
 
 def telegram(app, method, data):

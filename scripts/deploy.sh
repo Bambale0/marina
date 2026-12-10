@@ -25,15 +25,36 @@ fi
 services_stopped=0
 activated=0
 release_created=0
+units_installed=0
+old_services=(marina-web marina-poll marina-worker)
+new_services=(marina-web marina-poll marina-worker marina-max-worker)
+if [ -f "$previous_release/deploy/marina-max-worker.service" ]; then
+  old_services+=(marina-max-worker)
+fi
 recover() {
   status=$?
   if [ "$status" -ne 0 ]; then
+    if [ "$activated" -eq 1 ]; then
+      systemctl stop "${new_services[@]}" || true
+    fi
     if [ "$activated" -eq 1 ] && [ -d "$previous_release" ]; then
       ln -s "$previous_release" /opt/marina/current.rollback
       mv -Tf /opt/marina/current.rollback /opt/marina/current
     fi
+    if [ "$units_installed" -eq 1 ]; then
+      if [ -d "$previous_release/deploy" ]; then
+        for unit in "$previous_release"/deploy/marina-*; do
+          install -m 0644 "$unit" /etc/systemd/system/
+        done
+      fi
+      if [ ! -f "$previous_release/deploy/marina-max-worker.service" ]; then
+        systemctl disable marina-max-worker || true
+        rm -f /etc/systemd/system/marina-max-worker.service
+      fi
+      systemctl daemon-reload || true
+    fi
     if [ "$services_stopped" -eq 1 ]; then
-      systemctl start marina-web marina-poll marina-worker || true
+      systemctl start "${old_services[@]}" || true
     fi
     # Only discard the fresh code directory made by this attempt, never live data.
     if [ "$release_created" -eq 1 ] && [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]] \
@@ -57,8 +78,8 @@ cd "$release_dir"
 runuser -u marina -- test -x "$release_dir/.venv/bin/gunicorn"
 runuser -u marina -- "$release_dir/.venv/bin/python" -c 'import flask, marina, redis'
 if [ -d "$previous_release" ]; then
-  systemctl stop marina-web marina-poll marina-worker
   services_stopped=1
+  systemctl stop "${old_services[@]}"
 fi
 if [ -f /var/lib/marina/marina.sqlite ]; then
   DATABASE=/var/lib/marina/marina.sqlite "$release_dir/.venv/bin/python" - <<'PY'
@@ -79,6 +100,7 @@ if [ -x /usr/bin/redis-server ]; then
   install -d -o marina -g marina -m 0700 /var/lib/marina/redis
   install -o root -g marina -m 0640 "$release_dir/deploy/redis.conf" /etc/marina-redis.conf
 fi
+units_installed=1
 for unit in "$release_dir"/deploy/marina-*; do
   install -m 0644 "$unit" /etc/systemd/system/
 done
@@ -98,7 +120,7 @@ if [ -x /usr/bin/redis-server ]; then
   done
   redis-cli -s /var/lib/marina/redis/redis.sock PING >/dev/null
 fi
-systemctl restart marina-web marina-poll marina-worker
+systemctl restart "${new_services[@]}"
 for attempt in $(seq 1 20); do
   if curl --fail --silent --max-time 3 http://127.0.0.1:8075/health >/dev/null; then
     break
@@ -106,9 +128,10 @@ for attempt in $(seq 1 20); do
   sleep 1
 done
 curl --fail --silent --max-time 3 http://127.0.0.1:8075/health >/dev/null
-for unit in marina-web marina-poll marina-worker; do
+for unit in "${new_services[@]}"; do
   systemctl is-active --quiet "$unit"
 done
+systemctl enable marina-max-worker
 systemctl enable marina-backup.timer
 printf '%s\n' "$release_sha" > /var/lib/marina/deployed-commit
 chmod 0644 /var/lib/marina/deployed-commit

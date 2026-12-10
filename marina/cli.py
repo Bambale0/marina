@@ -41,7 +41,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "command",
-        choices=["init", "worker", "poll", "backup", "verify", "max-subscribe", "max-status"],
+        choices=[
+            "init",
+            "worker",
+            "poll",
+            "backup",
+            "verify",
+            "max-subscribe",
+            "max-status",
+            "max-worker",
+        ],
     )
     parser.add_argument("--path")
     parser.add_argument("--once", action="store_true")
@@ -58,13 +67,15 @@ def main():
 
         while True:
             tick(app)
-            from .max_bot import work_once as max_work_once
-
-            count = work_once(app) + max_work_once(app)
+            count = work_once(app)
             if args.once:
                 break
             if not count:
                 time.sleep(1)
+    elif args.command == "max-worker":
+        from .max_bot import run_worker
+
+        run_worker(app, once=args.once)
     elif args.command in ("max-subscribe", "max-status"):
         from .max_bot import subscription_status
 
