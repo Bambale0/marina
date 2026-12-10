@@ -90,9 +90,10 @@ def test_active_claim_is_not_expired_by_second_thread(app, monkeypatch):
         now[0] += 601
         assert max_bot.work_once(app) == 0
         with connect(app.config["DATABASE"]) as db:
-            assert db.execute(
-                "SELECT COUNT(*) FROM max_inbox WHERE status='processing'"
-            ).fetchone()[0] == 1
+            assert (
+                db.execute("SELECT COUNT(*) FROM max_inbox WHERE status='processing'").fetchone()[0]
+                == 1
+            )
     finally:
         release.set()
         thread.join(5)
