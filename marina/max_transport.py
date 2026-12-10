@@ -81,7 +81,7 @@ class MaxTransport:
     def __init__(self, app):
         self.app = app
 
-    def _request(self, method, path, data=None, query=None):
+    def _request(self, method, path, data=None, query=None, timeout=8):
         token = self.app.config.get("MAX_BOT_TOKEN")
         require(isinstance(token, str) and bool(token.strip()), "MAX не настроен", 503)
         base = self.app.config.get("MAX_API_BASE_URL", DEFAULT_API_BASE)
@@ -93,7 +93,7 @@ class MaxTransport:
         url = base.rstrip("/") + path
         if query:
             url += "?" + urlencode(query)
-        result = remote(self.app, method, url, data, {"Authorization": token})
+        result = remote(self.app, method, url, data, {"Authorization": token}, timeout=timeout)
         if isinstance(result, dict) and result.get("code") == "attachment.not.ready":
             raise AttachmentNotReady()
         require(
@@ -187,6 +187,7 @@ class MaxTransport:
         if notification is not None:
             require(isinstance(notification, str), "Неверное уведомление MAX")
             body["notification"] = notification
-        result = self._post("/answers", body, {"callback_id": callback_id})
+        # A transient acknowledgement must not hold up the actual action for 8 seconds.
+        result = self._request("POST", "/answers", body, {"callback_id": callback_id}, timeout=2)
         require(result.get("success") is True, "Callback MAX не подтверждён", 503)
         return result
